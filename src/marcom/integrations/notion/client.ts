@@ -248,8 +248,8 @@ export async function notionFetch(
       const retryAfterSec = Number(response.headers.get('retry-after'));
       const waitMs =
         Number.isFinite(retryAfterSec) && retryAfterSec > 0
-          ? Math.min(retryAfterSec * 1000, 2000)
-          : 400 * Math.pow(2, attempt);
+          ? Math.min(retryAfterSec * 1000, 3500)
+          : 600 * Math.pow(2, attempt);
       await sleep(waitMs);
       continue;
     }
@@ -517,6 +517,7 @@ export async function queryNotionDatabaseRows(
       const props = page.properties || {};
       const recordId = joinRichTextPlain(props['Record ID']?.rich_text) || null;
       const prospectName = joinRichTextPlain(props.Prospect?.title) || null;
+      const leadStatus: string | null = props['Lead Status']?.select?.name || null;
       const reviewStatus: string | null = props['Review Status']?.select?.name || null;
       const outreachStatus: string | null = props['Outreach Status']?.select?.name || null;
       const topSubjectLine = joinRichTextPlain(props['Top Subject Line']?.rich_text) || null;
@@ -541,6 +542,7 @@ export async function queryNotionDatabaseRows(
         recordId,
         prospectName,
         lastEditedTime: page.last_edited_time || null,
+        leadStatus,
         reviewStatus,
         outreachStatus,
         topSubjectLine,
@@ -556,6 +558,107 @@ export async function queryNotionDatabaseRows(
         fitScore,
         qualificationRating,
         targetSegment,
+      });
+    }
+
+    startCursor = data.has_more && data.next_cursor ? data.next_cursor : undefined;
+  } while (startCursor);
+
+  return rows;
+}
+
+export interface NotionSourceRowSnapshot {
+  id: string;
+  url: string;
+  sourceId: string | null;
+  prospectRecordId: string | null;
+  title: string | null;
+  linkUrl: string | null;
+  lastEditedTime: string | null;
+}
+
+export async function queryNotionSourcesDatabaseRows(
+  accessToken: string,
+  databaseId: string,
+): Promise<NotionSourceRowSnapshot[]> {
+  const rows: NotionSourceRowSnapshot[] = [];
+  let startCursor: string | undefined;
+
+  do {
+    const body: Record<string, any> = { page_size: 100 };
+    if (startCursor) body.start_cursor = startCursor;
+
+    const data = await notionFetch(`/databases/${databaseId}/query`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+
+    const pageResults: any[] = Array.isArray(data.results) ? data.results : [];
+    for (const page of pageResults) {
+      if (page.archived || page.in_trash) continue;
+      const props = page.properties || {};
+      const sourceId = joinRichTextPlain(props['Source ID']?.rich_text) || null;
+      const prospectRecordId = joinRichTextPlain(props['Prospect Record ID']?.rich_text) || null;
+      const title = joinRichTextPlain(props.Source?.title) || null;
+      const linkUrl = props.URL?.url || null;
+
+      rows.push({
+        id: page.id,
+        url: page.url,
+        sourceId,
+        prospectRecordId,
+        title,
+        linkUrl,
+        lastEditedTime: page.last_edited_time || null,
+      });
+    }
+
+    startCursor = data.has_more && data.next_cursor ? data.next_cursor : undefined;
+  } while (startCursor);
+
+  return rows;
+}
+
+export interface NotionOutreachRowSnapshot {
+  id: string;
+  url: string;
+  messageId: string | null;
+  prospectRecordId: string | null;
+  platform: string | null;
+  lastEditedTime: string | null;
+}
+
+export async function queryNotionOutreachDatabaseRows(
+  accessToken: string,
+  databaseId: string,
+): Promise<NotionOutreachRowSnapshot[]> {
+  const rows: NotionOutreachRowSnapshot[] = [];
+  let startCursor: string | undefined;
+
+  do {
+    const body: Record<string, any> = { page_size: 100 };
+    if (startCursor) body.start_cursor = startCursor;
+
+    const data = await notionFetch(`/databases/${databaseId}/query`, accessToken, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+
+    const pageResults: any[] = Array.isArray(data.results) ? data.results : [];
+    for (const page of pageResults) {
+      if (page.archived || page.in_trash) continue;
+      const props = page.properties || {};
+      const messageId = joinRichTextPlain(props['Message ID']?.rich_text) || null;
+      const prospectRecordId = joinRichTextPlain(props['Prospect Record ID']?.rich_text) || null;
+      const platform = props.Platform?.select?.name || null;
+
+      rows.push({
+        id: page.id,
+        url: page.url,
+        messageId,
+        prospectRecordId,
+        platform,
+        lastEditedTime: page.last_edited_time || null,
       });
     }
 

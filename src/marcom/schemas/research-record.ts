@@ -160,6 +160,17 @@ export interface ResearchQA {
 export const ReviewStatusSchema = z.enum(['needs_review', 'shortlisted', 'rejected', 'enrichment_requested']);
 export type ReviewStatus = z.infer<typeof ReviewStatusSchema>;
 
+export const LeadStatusEnum = z.enum([
+  'to_review',
+  'personalized',
+  'sent',
+  'engaged',
+  'qualified',
+  'more_research',
+  'rejected',
+]);
+export type LeadStatus = z.infer<typeof LeadStatusEnum>;
+
 export interface ProspectReview {
   project_id: string;
   record_id: string;
@@ -174,6 +185,7 @@ export interface ResearchEntry {
   seed: ProspectSeed;
   qa: ResearchQA;
   relationship_status: string | null;
+  lead_status?: LeadStatus | null;
   model: string;
   ai_provider?: string;
   searches: string[];

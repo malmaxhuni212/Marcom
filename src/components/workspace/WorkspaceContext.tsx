@@ -35,6 +35,7 @@ import type {
   PersonalizationSettings,
 } from '@/marcom/schemas/personalization';
 import type { ResearchEntry, ReviewStatus } from '@/marcom/schemas/research-record';
+import { resolveLeadStatus, type LeadStatus } from '@/marcom/research/status';
 import type { Project } from '@/types';
 
 const ACTIVE_PROJECT_KEY = 'marcom_active_project';
@@ -87,7 +88,8 @@ interface WorkspaceValue {
     recordId: string,
     status: ReviewStatus,
     note: string | null,
-    relationshipStatus?: 'contacted' | null,
+    relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
+    leadStatus?: LeadStatus | null,
   ) => void;
   setSettings: (settings: PersonalizationSettings) => void;
   researchRun: ResearchRun | null;
@@ -374,7 +376,8 @@ function WorkspaceProviderRoot({
       recordId: string,
       status: ReviewStatus,
       note: string | null,
-      relationshipStatus?: 'contacted' | null,
+      relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
+      leadStatus?: LeadStatus | null,
     ) => {
       setBundle((current) => {
         if (!current) return current;
@@ -382,21 +385,32 @@ function WorkspaceProviderRoot({
           if (entry.record.record_id !== recordId) return entry;
           const nextRelationshipStatus =
             relationshipStatus !== undefined
-              ? relationshipStatus
+              ? relationshipStatus === 'none'
+                ? null
+                : relationshipStatus
               : status !== 'shortlisted'
                 ? null
                 : entry.relationship_status ?? null;
+          const review = {
+            project_id: current.projectId,
+            record_id: recordId,
+            status,
+            note,
+            reviewed_at: new Date().toISOString(),
+            reviewed_by: entry.review?.reviewed_by ?? 'user',
+          };
+          const nextLeadStatus: LeadStatus =
+            leadStatus ??
+            resolveLeadStatus({
+              ...entry,
+              relationship_status: nextRelationshipStatus,
+              review,
+            });
           return {
             ...entry,
             relationship_status: nextRelationshipStatus,
-            review: {
-              project_id: current.projectId,
-              record_id: recordId,
-              status,
-              note,
-              reviewed_at: new Date().toISOString(),
-              reviewed_by: entry.review?.reviewed_by ?? 'user',
-            },
+            lead_status: nextLeadStatus,
+            review,
           };
         });
         const nextSummary = summarizeResearch(nextResearch);

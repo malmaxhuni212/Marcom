@@ -1,8 +1,9 @@
 import type { StructuredBrief } from '@/marcom/schemas/structured-brief';
-import type { ResearchEntry } from '@/marcom/schemas/research-record';
+import type { ResearchEntry, Source } from '@/marcom/schemas/research-record';
 import type { PersonalizationEntry } from '@/marcom/schemas/personalization';
 import { formatFitBand } from '@/components/workspace/export-dossier';
-import { contactsOf, verificationOf } from '@/components/workspace/format';
+import { contactsOf, verificationOf, messageFor } from '@/components/workspace/format';
+import { resolveLeadStatus, LEAD_STATUS_CONFIG } from '@/marcom/research/status';
 
 const MAX_RICH_TEXT_LEN = 1950;
 
@@ -339,9 +340,25 @@ export function buildCampaignBriefBlocks(
 /* Prospects Database Schema Definition                               */
 /* ------------------------------------------------------------------ */
 
-export function buildProspectsDatabaseProperties(): Record<string, any> {
-  return {
+export function buildProspectsDatabaseProperties(options?: {
+  sourcesDatabaseId?: string;
+  outreachDatabaseId?: string;
+}): Record<string, any> {
+  const props: Record<string, any> = {
     Prospect: { title: {} },
+    'Lead Status': {
+      select: {
+        options: [
+          { name: 'To Review', color: 'yellow' },
+          { name: 'Personalized', color: 'blue' },
+          { name: 'Sent', color: 'purple' },
+          { name: 'Engaged', color: 'green' },
+          { name: 'Qualified', color: 'green' },
+          { name: 'More Research', color: 'orange' },
+          { name: 'Rejected', color: 'red' },
+        ],
+      },
+    },
     'Qualification Rating': {
       select: {
         options: [
@@ -372,10 +389,15 @@ export function buildProspectsDatabaseProperties(): Record<string, any> {
       select: {
         options: [
           { name: 'Needs Review', color: 'yellow' },
-          { name: 'Personalized', color: 'green' },
+          { name: 'To Review', color: 'yellow' },
+          { name: 'Personalized', color: 'blue' },
           { name: 'Shortlisted', color: 'green' },
-          { name: 'Sent / Contacted', color: 'blue' },
+          { name: 'Sent / Contacted', color: 'purple' },
+          { name: 'Sent', color: 'purple' },
+          { name: 'Engaged', color: 'green' },
+          { name: 'Qualified', color: 'green' },
           { name: 'More Research Needed', color: 'orange' },
+          { name: 'More Research', color: 'orange' },
           { name: 'Rejected', color: 'red' },
           { name: 'Removed in Marcom', color: 'gray' },
         ],
@@ -419,6 +441,10 @@ export function buildProspectsDatabaseProperties(): Record<string, any> {
     'Top Subject Line': { rich_text: {} },
     'Primary Email Draft': { rich_text: {} },
     'LinkedIn / DM Draft': { rich_text: {} },
+    'WhatsApp Draft': { rich_text: {} },
+    'Website Form Draft': { rich_text: {} },
+    'Follow-Up Email Draft': { rich_text: {} },
+    'Research Source Links': { rich_text: {} },
     'Role / Title': { rich_text: {} },
     Organisation: { rich_text: {} },
     Location: { rich_text: {} },
@@ -430,9 +456,35 @@ export function buildProspectsDatabaseProperties(): Record<string, any> {
     'Researched Date': { date: {} },
     'Record ID': { rich_text: {} },
   };
+
+  if (options?.sourcesDatabaseId) {
+    props['Research Sources'] = {
+      relation: {
+        database_id: options.sourcesDatabaseId,
+        single_property: {},
+      },
+    };
+  }
+
+  if (options?.outreachDatabaseId) {
+    props['Outreach Messages'] = {
+      relation: {
+        database_id: options.outreachDatabaseId,
+        single_property: {},
+      },
+    };
+  }
+
+  return props;
 }
 
-export function buildProspectsDatabaseSchema(parentPageId: string) {
+export function buildProspectsDatabaseSchema(
+  parentPageId: string,
+  options?: {
+    sourcesDatabaseId?: string;
+    outreachDatabaseId?: string;
+  },
+) {
   return {
     parent: {
       type: 'page_id',
@@ -440,8 +492,327 @@ export function buildProspectsDatabaseSchema(parentPageId: string) {
     },
     icon: { type: 'emoji', emoji: '👥' },
     title: [richText('Prospects Review Database')],
-    properties: buildProspectsDatabaseProperties(),
+    properties: buildProspectsDatabaseProperties(options),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Sources Database Schema & Page Builders                            */
+/* ------------------------------------------------------------------ */
+
+export function buildSourcesDatabaseSchema(parentPageId: string, leadsDatabaseId?: string) {
+  const properties: Record<string, any> = {
+    Source: { title: {} },
+    URL: { url: {} },
+    'Source Type': {
+      select: {
+        options: [
+          { name: 'Company Website', color: 'blue' },
+          { name: 'LinkedIn', color: 'blue' },
+          { name: 'News / Article', color: 'green' },
+          { name: 'Registry / Directory', color: 'yellow' },
+          { name: 'Social Profile', color: 'pink' },
+          { name: 'Author Website', color: 'purple' },
+          { name: 'Press / Publication', color: 'orange' },
+          { name: 'Other', color: 'gray' },
+        ],
+      },
+    },
+    'Evidence / Description': { rich_text: {} },
+    'Source ID': { rich_text: {} },
+    'Prospect Record ID': { rich_text: {} },
+    'Researched Date': { date: {} },
+  };
+
+  if (leadsDatabaseId) {
+    properties['Lead'] = {
+      relation: {
+        database_id: leadsDatabaseId,
+        single_property: {},
+      },
+    };
+  }
+
+  return {
+    parent: {
+      type: 'page_id',
+      page_id: parentPageId,
+    },
+    icon: { type: 'emoji', emoji: '🔗' },
+    title: [richText('Research Sources Database')],
+    properties,
+  };
+}
+
+export function buildSourcePageProperties(
+  source: {
+    id: string;
+    url: string;
+    title?: string | null;
+    source_type?: string | null;
+  },
+  prospect: {
+    recordId: string;
+    name: string;
+    researchedAt?: string;
+  },
+  leadPageId?: string,
+  evidenceSnippet?: string | null,
+): Record<string, any> {
+  const validUrl = normalizeHttpUrl(source.url);
+  const stableSourceKey = `${prospect.recordId}:${source.id}`;
+  const titleText = (source.title || source.url || 'Untitled Source').trim();
+
+  const props: Record<string, any> = {
+    Source: {
+      title: [richText(titleText)],
+    },
+    'Source ID': {
+      rich_text: [richText(stableSourceKey)],
+    },
+    'Prospect Record ID': {
+      rich_text: [richText(prospect.recordId)],
+    },
+  };
+
+  if (validUrl) {
+    props.URL = { url: validUrl };
+  }
+
+  if (source.source_type) {
+    props['Source Type'] = {
+      select: { name: sanitizeSelectOption(source.source_type, 'Other') },
+    };
+  }
+
+  if (evidenceSnippet) {
+    props['Evidence / Description'] = {
+      rich_text: splitTextChunks(evidenceSnippet, 1850).slice(0, 3).map((c) => richText(c)),
+    };
+  }
+
+  if (prospect.researchedAt) {
+    const d = new Date(prospect.researchedAt);
+    if (!Number.isNaN(d.getTime())) {
+      props['Researched Date'] = { date: { start: d.toISOString().split('T')[0]! } };
+    }
+  }
+
+  if (leadPageId) {
+    props['Lead'] = {
+      relation: [{ id: leadPageId }],
+    };
+  }
+
+  return props;
+}
+
+export function buildSourcePageBodyBlocks(
+  source: {
+    id: string;
+    url: string;
+    title?: string | null;
+    source_type?: string | null;
+  },
+  prospect: {
+    name: string;
+  },
+  evidenceList?: Array<{ claim: string; quote?: string | null; confidence: string }>,
+): any[] {
+  const blocks: any[] = [];
+  const validUrl = normalizeHttpUrl(source.url);
+
+  blocks.push(
+    callout(
+      `Source for: ${prospect.name}\nType: ${source.source_type || 'web'}${validUrl ? `\nLink: ${validUrl}` : ''}`,
+      '🔗',
+      'blue_background',
+    ),
+  );
+
+  if (evidenceList && evidenceList.length > 0) {
+    blocks.push(heading3('Verified Claims & Evidence'));
+    for (const ev of evidenceList) {
+      const quote = ev.quote ? `\n"${ev.quote}"` : '';
+      blocks.push(bulletItem(`[${ev.confidence.toUpperCase()}] ${ev.claim}${quote}`));
+    }
+  }
+
+  return blocks;
+}
+
+/* ------------------------------------------------------------------ */
+/* Outreach Messages Database Schema & Page Builders                  */
+/* ------------------------------------------------------------------ */
+
+export function buildOutreachMessagesDatabaseSchema(
+  parentPageId: string,
+  leadsDatabaseId?: string,
+) {
+  const properties: Record<string, any> = {
+    Message: { title: {} },
+    Platform: {
+      select: {
+        options: [
+          { name: 'Email', color: 'green' },
+          { name: 'LinkedIn', color: 'blue' },
+          { name: 'WhatsApp', color: 'green' },
+          { name: 'Website Form', color: 'purple' },
+          { name: 'Follow-up Email', color: 'yellow' },
+          { name: 'Instagram', color: 'pink' },
+          { name: 'X / Twitter', color: 'gray' },
+          { name: 'Other', color: 'default' },
+        ],
+      },
+    },
+    'Subject Line': { rich_text: {} },
+    'Full Content': { rich_text: {} },
+    'Message Status': {
+      select: {
+        options: [
+          { name: 'Draft Ready', color: 'purple' },
+          { name: 'Approved', color: 'green' },
+          { name: 'Needs Revision', color: 'orange' },
+          { name: 'Sent', color: 'blue' },
+          { name: 'Rejected', color: 'red' },
+        ],
+      },
+    },
+    'Created Date': { date: {} },
+    'Last Updated Date': { date: {} },
+    'Sent Date': { date: {} },
+    'Message ID': { rich_text: {} },
+    'Prospect Record ID': { rich_text: {} },
+    Version: { number: { format: 'number' } },
+  };
+
+  if (leadsDatabaseId) {
+    properties['Lead'] = {
+      relation: {
+        database_id: leadsDatabaseId,
+        single_property: {},
+      },
+    };
+  }
+
+  return {
+    parent: {
+      type: 'page_id',
+      page_id: parentPageId,
+    },
+    icon: { type: 'emoji', emoji: '✉️' },
+    title: [richText('Outreach Messages Database')],
+    properties,
+  };
+}
+
+export interface OutreachMessageItem {
+  messageKey: string;
+  recordId: string;
+  prospectName: string;
+  platform: string;
+  subject?: string | null;
+  content: string;
+  status: 'Draft Ready' | 'Approved' | 'Needs Revision' | 'Sent' | 'Rejected';
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  sentAt?: string | null;
+  version?: number;
+}
+
+export function buildOutreachMessagePageProperties(
+  item: OutreachMessageItem,
+  leadPageId?: string,
+): Record<string, any> {
+  const titleText = `${item.prospectName} – ${item.platform}`;
+  const contentChunks = splitTextChunks(item.content, 1850).slice(0, 10);
+
+  const props: Record<string, any> = {
+    Message: {
+      title: [richText(titleText)],
+    },
+    Platform: {
+      select: { name: sanitizeSelectOption(item.platform, 'Other') },
+    },
+    'Message Status': {
+      select: { name: item.status },
+    },
+    'Message ID': {
+      rich_text: [richText(item.messageKey)],
+    },
+    'Prospect Record ID': {
+      rich_text: [richText(item.recordId)],
+    },
+    'Full Content': {
+      rich_text: contentChunks.map((c) => richText(c)),
+    },
+  };
+
+  if (item.subject) {
+    props['Subject Line'] = {
+      rich_text: [richText(item.subject)],
+    };
+  }
+
+  if (typeof item.version === 'number') {
+    props.Version = { number: item.version };
+  }
+
+  if (item.createdAt) {
+    const d = new Date(item.createdAt);
+    if (!Number.isNaN(d.getTime())) {
+      props['Created Date'] = { date: { start: d.toISOString() } };
+    }
+  }
+
+  if (item.updatedAt) {
+    const d = new Date(item.updatedAt);
+    if (!Number.isNaN(d.getTime())) {
+      props['Last Updated Date'] = { date: { start: d.toISOString() } };
+    }
+  }
+
+  if (item.sentAt) {
+    const d = new Date(item.sentAt);
+    if (!Number.isNaN(d.getTime())) {
+      props['Sent Date'] = { date: { start: d.toISOString() } };
+    }
+  }
+
+  if (leadPageId) {
+    props['Lead'] = {
+      relation: [{ id: leadPageId }],
+    };
+  }
+
+  return props;
+}
+
+export function buildOutreachMessagePageBodyBlocks(
+  item: OutreachMessageItem,
+): any[] {
+  const blocks: any[] = [];
+
+  const calloutLines = [
+    `Lead: ${item.prospectName}`,
+    `Platform: ${item.platform}`,
+    `Status: ${item.status}`,
+    typeof item.version === 'number' ? `Version: ${item.version}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  blocks.push(callout(calloutLines, '✉️', 'blue_background'));
+
+  if (item.subject) {
+    blocks.push(heading3('Subject Line'));
+    blocks.push(paragraph(item.subject, { bold: true }));
+  }
+
+  blocks.push(heading3('Full Message Content'));
+  blocks.push(...multiChunkQuotes(item.content));
+
+  return blocks;
 }
 
 /* ------------------------------------------------------------------ */
@@ -470,6 +841,10 @@ function resolveBestChannelLabel(
 export function buildProspectPageProperties(
   entry: ResearchEntry,
   draft?: PersonalizationEntry,
+  options?: {
+    sourcePageIds?: string[];
+    messagePageIds?: string[];
+  },
 ): Record<string, any> {
   const r = entry.record;
   const name = (r.identity?.name || entry.seed?.name || 'Unnamed Prospect').trim();
@@ -480,19 +855,26 @@ export function buildProspectPageProperties(
   const ratingLabel = sanitizeSelectOption(formatFitBand(r.fit?.band), 'Unassessed');
   const verificationLabel = sanitizeSelectOption(verification.label, 'Sources found');
 
+  const leadStatusKey = resolveLeadStatus(entry);
+  const leadStatusConfig = LEAD_STATUS_CONFIG[leadStatusKey] || LEAD_STATUS_CONFIG.to_review;
+
   let reviewStatus = 'Needs Review';
-  if (entry.relationship_status === 'contacted') {
+  if (leadStatusKey === 'qualified') {
+    reviewStatus = 'Qualified';
+  } else if (leadStatusKey === 'engaged') {
+    reviewStatus = 'Engaged';
+  } else if (leadStatusKey === 'sent' || entry.relationship_status === 'contacted') {
     reviewStatus = 'Sent / Contacted';
-  } else if (entry.review?.status === 'rejected') {
+  } else if (leadStatusKey === 'rejected' || entry.review?.status === 'rejected') {
     reviewStatus = 'Rejected';
-  } else if (entry.review?.status === 'enrichment_requested') {
+  } else if (leadStatusKey === 'more_research' || entry.review?.status === 'enrichment_requested') {
     reviewStatus = 'More Research Needed';
-  } else if (entry.review?.status === 'shortlisted' || Boolean(draft?.copy)) {
+  } else if (leadStatusKey === 'personalized' || entry.review?.status === 'shortlisted' || Boolean(draft?.copy)) {
     reviewStatus = 'Personalized';
   }
 
   let outreachStatus = 'Pending Generation';
-  if (entry.relationship_status === 'contacted') {
+  if (leadStatusKey === 'sent' || leadStatusKey === 'engaged' || leadStatusKey === 'qualified' || entry.relationship_status === 'contacted') {
     outreachStatus = 'Sent';
   } else if (draft?.copy) {
     if (draft.status === 'approved') {
@@ -513,6 +895,30 @@ export function buildProspectPageProperties(
   const linkedinChunks = draft?.copy?.linkedin_message
     ? splitTextChunks(draft.copy.linkedin_message, 1850).slice(0, 2)
     : [];
+  const whatsappChunks = draft?.copy?.linkedin_message
+    ? splitTextChunks(draft.copy.linkedin_message, 1850).slice(0, 2)
+    : [];
+  const websiteFormChunks = draft?.copy?.email_body
+    ? splitTextChunks(draft.copy.email_body, 1850).slice(0, 5)
+    : [];
+  const followUpChunks = draft?.copy?.follow_up_body
+    ? splitTextChunks(draft.copy.follow_up_body, 1850).slice(0, 3)
+    : [];
+
+  // Build clickable rich_text items for every research source right inside the single database row
+  const sourceLinkRichText: any[] = [];
+  if (Array.isArray(r.sources) && r.sources.length > 0) {
+    r.sources.slice(0, 12).forEach((src, idx) => {
+      const validSrcUrl = normalizeHttpUrl(src.url);
+      const label = (src.title || src.url || `Source ${idx + 1}`).trim().slice(0, 140);
+      if (idx > 0) {
+        sourceLinkRichText.push(richText('\n'));
+      }
+      sourceLinkRichText.push(
+        richText(`• ${label}`, validSrcUrl ? { url: validSrcUrl } : undefined),
+      );
+    });
+  }
 
   // Also check named key_contacts if primary contact is absent on an organisation record
   const fallbackKeyEmail = r.key_contacts?.find((k) => normalizeEmail(k.email))?.email ?? null;
@@ -532,6 +938,9 @@ export function buildProspectPageProperties(
   const props: Record<string, any> = {
     Prospect: {
       title: [richText(name)],
+    },
+    'Lead Status': {
+      select: { name: leadStatusConfig.notionName },
     },
     'Qualification Rating': {
       select: { name: ratingLabel },
@@ -559,6 +968,18 @@ export function buildProspectPageProperties(
     },
   };
 
+  if (options?.sourcePageIds && options.sourcePageIds.length > 0) {
+    props['Research Sources'] = {
+      relation: options.sourcePageIds.map((id) => ({ id })),
+    };
+  }
+
+  if (options?.messagePageIds && options.messagePageIds.length > 0) {
+    props['Outreach Messages'] = {
+      relation: options.messagePageIds.map((id) => ({ id })),
+    };
+  }
+
   if (typeof r.fit?.score === 'number' && Number.isFinite(r.fit.score)) {
     props['Fit Score'] = { number: Math.round(r.fit.score) };
   }
@@ -576,6 +997,18 @@ export function buildProspectPageProperties(
   };
   props['LinkedIn / DM Draft'] = {
     rich_text: linkedinChunks.map((chunk) => richText(chunk)),
+  };
+  props['WhatsApp Draft'] = {
+    rich_text: whatsappChunks.map((chunk) => richText(chunk)),
+  };
+  props['Website Form Draft'] = {
+    rich_text: websiteFormChunks.map((chunk) => richText(chunk)),
+  };
+  props['Follow-Up Email Draft'] = {
+    rich_text: followUpChunks.map((chunk) => richText(chunk)),
+  };
+  props['Research Source Links'] = {
+    rich_text: sourceLinkRichText,
   };
 
   // Notion API 2022-06-28 strictly requires typed property objects ({ email }, { url }, { phone_number })
@@ -730,13 +1163,26 @@ export function buildProspectPageBodyBlocks(
       blocks.push(...multiChunkQuotes(draft.copy.linkedin_message));
     }
 
+    if (draft.copy.linkedin_message) {
+      blocks.push(heading3('WhatsApp Message'));
+      blocks.push(...multiChunkQuotes(draft.copy.linkedin_message));
+    }
+
+    if (draft.copy.email_body) {
+      blocks.push(heading3('Website Contact Form Message'));
+      blocks.push(...multiChunkQuotes(draft.copy.email_body));
+    }
+
     if (draft.copy.follow_up_body) {
-      blocks.push(
-        toggle(
-          'Follow-Up Email (4–6 Days Later)',
-          multiChunkQuotes(draft.copy.follow_up_body),
-        ),
-      );
+      blocks.push(heading3('Follow-Up Email (4–6 Days Later)'));
+      blocks.push(...multiChunkQuotes(draft.copy.follow_up_body));
+    }
+
+    if (contacts.extraSocials?.length && draft.copy.linkedin_message) {
+      for (const sc of contacts.extraSocials) {
+        blocks.push(heading3(`${sc.label} Direct Message`));
+        blocks.push(...multiChunkQuotes(draft.copy.linkedin_message));
+      }
     }
 
     if (draft.copy.alternative_opening) {

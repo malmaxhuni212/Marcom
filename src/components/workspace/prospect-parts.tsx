@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { authenticatedFetch } from '@/auth/client';
 import type { ResearchEntry, ReviewStatus } from '@/marcom/schemas/research-record';
+import type { LeadStatus } from '@/marcom/research/status';
 import { CloseButton, Dialog, Icon, btnPrimary, btnSecondary, serif } from './ui';
 import { contactsOf, formatProfileDisplay, hostOf, longDate, plural, sourceUsage, targetFor, verificationOf } from './format';
 import type { StructuredBrief } from '@/marcom/schemas/structured-brief';
@@ -13,7 +14,8 @@ export async function saveDecision(
   recordId: string,
   status: ReviewStatus,
   note: string | null,
-  relationshipStatus?: 'contacted' | 'none' | null,
+  relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
+  leadStatus?: LeadStatus | null,
 ) {
   const response = await authenticatedFetch(`/api/projects/${projectId}/research`, {
     method: 'PATCH',
@@ -23,6 +25,7 @@ export async function saveDecision(
       status,
       note: note?.trim() || null,
       ...(relationshipStatus !== undefined ? { relationship_status: relationshipStatus } : {}),
+      ...(leadStatus !== undefined && leadStatus !== null ? { lead_status: leadStatus } : {}),
     }),
   });
   const data = await response.json().catch(() => ({}));

@@ -34,6 +34,23 @@ import DraftsDrawer from '../DraftsDrawer';
 import DraftFeedbackPanel from '../DraftFeedbackPanel';
 import { downloadProspectMarkdown } from '../export-dossier';
 import {
+  ALL_LEAD_STATUSES,
+  LEAD_STATUS_CONFIG,
+  resolveLeadStatus,
+  leadStatusToReviewAndRelationship,
+  type LeadStatus,
+} from '@/marcom/research/status';
+import {
+  computeProjectSyncFingerprint,
+  computeProjectSyncSnapshot,
+  getChangedProspectsForSync,
+  getStoredNotionSyncFingerprint,
+  getStoredNotionSyncSnapshot,
+  isProjectCleanAtLastSync,
+  setStoredNotionSyncFingerprint,
+  setStoredNotionSyncSnapshot,
+} from '@/marcom/integrations/notion/client-sync-state';
+import {
   FitList,
   KeyContactsList,
   MoreResearchDialog,
@@ -481,7 +498,141 @@ function analyzeLeadInsights(
   return { bestContact, watchouts: watchouts.slice(0, 5) };
 }
 
-export type TabId = 'all' | 'needs_review' | 'shortlisted' | 'sent' | 'enrichment_requested' | 'rejected';
+export type TabId =
+  | 'all'
+  | 'to_review'
+  | 'personalized'
+  | 'sent'
+  | 'engaged'
+  | 'qualified'
+  | 'more_research'
+  | 'rejected'
+  | 'needs_review'
+  | 'shortlisted'
+  | 'enrichment_requested';
+
+export function normalizeTabId(tabId?: string | null): LeadStatus | 'all' {
+  if (!tabId || tabId === 'all') return 'all';
+  if (tabId === 'needs_review' || tabId === 'review') return 'to_review';
+  if (tabId === 'shortlisted' || tabId === 'approved' || tabId === 'personalized' || tabId === 'personalised') return 'personalized';
+  if (tabId === 'enrichment_requested' || tabId === 'more') return 'more_research';
+  if (
+    tabId === 'to_review' ||
+    tabId === 'sent' ||
+    tabId === 'engaged' ||
+    tabId === 'qualified' ||
+    tabId === 'more_research' ||
+    tabId === 'rejected'
+  ) {
+    return tabId as LeadStatus;
+  }
+  return 'all';
+}
+
+export function LeadStatusSelector({
+  status,
+  onChange,
+  disabled = false,
+  compact = false,
+}: {
+  status: LeadStatus;
+  onChange: (next: LeadStatus) => void | Promise<void>;
+  disabled?: boolean;
+  compact?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const config = LEAD_STATUS_CONFIG[status] || LEAD_STATUS_CONFIG.to_review;
+
+  useEffect(() => {
+    if (!open) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [open]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative inline-block text-left"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => setOpen((prev) => !prev)}
+        style={{
+          backgroundColor: config.bg,
+          color: config.fg,
+          borderColor: config.border,
+        }}
+        className={`group inline-flex items-center gap-1.5 rounded-full border font-semibold transition hover:opacity-95 ${
+          compact ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1.5 text-xs'
+        }`}
+        title={`Status: ${config.label} — Click to change status`}
+      >
+        <span
+          className="inline-block h-2 w-2 rounded-full"
+          style={{ backgroundColor: config.dot }}
+        />
+        <span>{config.shortLabel}</span>
+        <Icon
+          name="chevronDown"
+          size={11}
+          className={`transition-transform duration-150 ${open ? 'rotate-180' : ''}`}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          aria-orientation="vertical"
+          className="absolute left-0 z-50 mt-1.5 w-56 rounded-xl border border-[#2A2F39] bg-[#161920] p-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.65)] backdrop-blur-md"
+        >
+          <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6F7684]">
+            Lead Status
+          </div>
+          {ALL_LEAD_STATUSES.map((stKey) => {
+            const itemCfg = LEAD_STATUS_CONFIG[stKey];
+            const isCurrent = stKey === status;
+            return (
+              <button
+                key={stKey}
+                type="button"
+                role="menuitem"
+                onClick={async () => {
+                  setOpen(false);
+                  if (stKey !== status) {
+                    await onChange(stKey);
+                  }
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                  isCurrent
+                    ? 'bg-[#222733] font-semibold text-[#F1F2F4]'
+                    : 'text-[#A7ADB8] hover:bg-[#1C202A] hover:text-[#F1F2F4]'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span
+                    className="inline-block h-2 w-2 rounded-full"
+                    style={{ backgroundColor: itemCfg.dot }}
+                  />
+                  <span>{itemCfg.label}</span>
+                </div>
+                {isCurrent && <Icon name="check" size={13} stroke={2.5} className="text-[#5BD69A]" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 type SortOrder = 'newest' | 'verified' | 'name';
 
 interface FilterState {
@@ -528,7 +679,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     guestQuota,
   } = useWorkspace();
 
-  const [tab, setTab] = useState<TabId>(initialTab ?? 'all');
+  const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOrder>('newest');
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
@@ -545,7 +696,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [drawerState, setDrawerState] = useState<{ recordId: string; channel?: DraftChannel } | null>(null);
   const [syncingNotion, setSyncingNotion] = useState(false);
+  const [checkingNotionSync, setCheckingNotionSync] = useState(true);
   const [notionUrl, setNotionUrl] = useState<string | null>(null);
+  const [serverLastSyncedAt, setServerLastSyncedAt] = useState<string | null>(null);
   const [notionProspectPageIds, setNotionProspectPageIds] = useState<Record<string, string>>({});
   const [notionNotice, setNotionNotice] = useState<{
     tone: 'info' | 'error';
@@ -553,16 +706,106 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   } | null>(null);
 
   const projectId = bundle?.projectId ?? '';
+  const [storedSyncSnapshot, setStoredSyncSnapshot] = useState(() =>
+    getStoredNotionSyncSnapshot(projectId),
+  );
+  const [lastSyncedFingerprint, setLastSyncedFingerprint] = useState<string | null>(() =>
+    getStoredNotionSyncFingerprint(projectId),
+  );
+
+  const pendingSyncDelta = useMemo(
+    () =>
+      getChangedProspectsForSync({
+        allProspects: bundle?.research ?? [],
+        drafts: bundle?.drafts ?? [],
+        sentIds,
+        brief: bundle?.project.structured_brief,
+        configurationUpdatedAt: bundle?.project.configuration_updated_at,
+        storedSnapshot: storedSyncSnapshot,
+        notionProspectPageIds,
+        lastSyncedAt: serverLastSyncedAt,
+        isInitialSync: !notionUrl,
+      }),
+    [
+      bundle?.research,
+      bundle?.drafts,
+      sentIds,
+      bundle?.project.structured_brief,
+      bundle?.project.configuration_updated_at,
+      storedSyncSnapshot,
+      notionProspectPageIds,
+      serverLastSyncedAt,
+      notionUrl,
+    ],
+  );
+
+  const currentSyncFingerprint = pendingSyncDelta.nextSnapshot.overallFingerprint;
+
+  const hasUnsyncedNotionChanges = useMemo(() => {
+    if (checkingNotionSync) return false;
+    if (!notionUrl) return true;
+    return (
+      pendingSyncDelta.changedProspects.length > 0 ||
+      pendingSyncDelta.briefChanged ||
+      pendingSyncDelta.hasDeletedProspects
+    );
+  }, [checkingNotionSync, notionUrl, pendingSyncDelta]);
+
+  useEffect(() => {
+    setStoredSyncSnapshot(getStoredNotionSyncSnapshot(projectId));
+    setLastSyncedFingerprint(getStoredNotionSyncFingerprint(projectId));
+    const onFpEvent = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          projectId?: string;
+          fingerprint?: string;
+          snapshot?: ReturnType<typeof getStoredNotionSyncSnapshot>;
+        }>
+      ).detail;
+      if (detail?.projectId === projectId) {
+        if (detail.snapshot) setStoredSyncSnapshot(detail.snapshot);
+        if (detail.fingerprint) setLastSyncedFingerprint(detail.fingerprint);
+      }
+    };
+    window.addEventListener('marcom:notion-sync-fp-updated', onFpEvent);
+    return () => window.removeEventListener('marcom:notion-sync-fp-updated', onFpEvent);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (
+      !checkingNotionSync &&
+      Boolean(notionUrl) &&
+      !hasUnsyncedNotionChanges &&
+      projectId &&
+      (!storedSyncSnapshot ||
+        storedSyncSnapshot.overallFingerprint !== pendingSyncDelta.nextSnapshot.overallFingerprint)
+    ) {
+      setStoredNotionSyncSnapshot(projectId, pendingSyncDelta.nextSnapshot);
+      setStoredSyncSnapshot(pendingSyncDelta.nextSnapshot);
+      setLastSyncedFingerprint(pendingSyncDelta.nextSnapshot.overallFingerprint);
+    }
+  }, [
+    checkingNotionSync,
+    notionUrl,
+    hasUnsyncedNotionChanges,
+    projectId,
+    storedSyncSnapshot,
+    pendingSyncDelta.nextSnapshot,
+  ]);
 
   useEffect(() => {
     if (!projectId) {
+      setCheckingNotionSync(false);
       setNotionUrl(null);
+      setServerLastSyncedAt(null);
       setNotionProspectPageIds({});
       setNotionNotice(null);
       return;
     }
     let cancelled = false;
+    setCheckingNotionSync(true);
     setNotionUrl(null);
+    setServerLastSyncedAt(null);
     setNotionProspectPageIds({});
     setNotionNotice(null);
 
@@ -570,29 +813,58 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       .then((res) => res.json().catch(() => ({})))
       .then(async (data) => {
         if (cancelled) return;
-        if (data?.connected && data?.sync?.campaignPageUrl) {
-          setNotionUrl(data.sync.campaignPageUrl);
-        } else {
-          setNotionUrl(null);
-        }
-        if (
+        const pageIds =
           data?.connected &&
           data?.sync?.prospectPageIds &&
           typeof data.sync.prospectPageIds === 'object'
-        ) {
-          setNotionProspectPageIds(data.sync.prospectPageIds);
+            ? (data.sync.prospectPageIds as Record<string, string>)
+            : {};
+        setNotionProspectPageIds(pageIds);
+
+        if (data?.connected && data?.sync?.campaignPageUrl) {
+          setNotionUrl(data.sync.campaignPageUrl);
+          setServerLastSyncedAt(data.sync.lastSyncedAt ?? null);
+          const storedSnapshot = getStoredNotionSyncSnapshot(projectId);
+          if (
+            !storedSnapshot &&
+            isProjectCleanAtLastSync({
+              lastSyncedAt: data.sync.lastSyncedAt,
+              syncedCount: data.sync.syncedCount,
+              prospectPageIds: pageIds,
+              configurationUpdatedAt: bundle?.project.configuration_updated_at,
+              research: bundle?.research ?? [],
+              drafts: bundle?.drafts ?? [],
+            })
+          ) {
+            const initialSnapshot = computeProjectSyncSnapshot({
+              brief: bundle?.project.structured_brief,
+              configurationUpdatedAt: bundle?.project.configuration_updated_at,
+              research: bundle?.research ?? [],
+              drafts: bundle?.drafts ?? [],
+              sentIds,
+            });
+            setStoredNotionSyncSnapshot(projectId, initialSnapshot);
+            setStoredSyncSnapshot(initialSnapshot);
+            setLastSyncedFingerprint(initialSnapshot.overallFingerprint);
+          }
         } else {
-          setNotionProspectPageIds({});
+          setNotionUrl(null);
+          setServerLastSyncedAt(null);
         }
         if (typeof data?.pulledCount === 'number' && data.pulledCount > 0) {
           if (data.reconciledChanges && (isGuest || isClientGuestMode())) {
             await applyReconciledChangesToGuestStorage(projectId, data.reconciledChanges).catch(() => undefined);
           }
-          void reload().catch(() => undefined);
+          await reload().catch(() => undefined);
         }
       })
       .catch(() => {
         // Ignore background sync status check errors
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCheckingNotionSync(false);
+        }
       });
 
     return () => {
@@ -601,17 +873,35 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   }, [projectId, isGuest]);
 
   const handleSyncToNotion = async () => {
-    if (!projectId || syncingNotion) return;
+    if (
+      !projectId ||
+      checkingNotionSync ||
+      syncingNotion ||
+      (Boolean(notionUrl) && !hasUnsyncedNotionChanges)
+    ) {
+      return;
+    }
     setSyncingNotion(true);
     setNotionNotice(null);
     try {
       const allProspects = (bundle?.research ?? []).map((p) => {
-        const isMarkedSent = Boolean(
-          sentIds[p.record.record_id] || p.relationship_status === 'contacted',
-        );
-        return isMarkedSent && p.relationship_status !== 'contacted'
-          ? { ...p, relationship_status: 'contacted' }
-          : p;
+        const resolvedStatus = resolveLeadStatus(p, sentIds);
+        const { reviewStatus, relationshipStatus } = leadStatusToReviewAndRelationship(resolvedStatus);
+        return {
+          ...p,
+          lead_status: resolvedStatus,
+          relationship_status: relationshipStatus ?? p.relationship_status ?? null,
+          review: p.review
+            ? { ...p.review, status: reviewStatus }
+            : {
+                project_id: projectId,
+                record_id: p.record.record_id,
+                status: reviewStatus,
+                note: null,
+                reviewed_at: new Date().toISOString(),
+                reviewed_by: 'user',
+              },
+        };
       });
       const allDrafts = bundle?.drafts ?? [];
       const shortlistedCount = allProspects.filter(
@@ -632,10 +922,46 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       };
 
       const activeRecordIds = allProspects.map((p) => p.record.record_id);
+      const isInitialSync = !notionUrl;
+      const storedSnapshot = getStoredNotionSyncSnapshot(projectId);
+      const {
+        changedProspects,
+        briefChanged,
+        hasDeletedProspects,
+        nextSnapshot,
+      } = getChangedProspectsForSync({
+        allProspects,
+        drafts: allDrafts,
+        sentIds,
+        brief: bundle?.project.structured_brief,
+        configurationUpdatedAt: bundle?.project.configuration_updated_at,
+        storedSnapshot,
+        notionProspectPageIds,
+        lastSyncedAt: serverLastSyncedAt,
+        isInitialSync,
+      });
+
+      if (!isInitialSync && changedProspects.length === 0 && !briefChanged && !hasDeletedProspects) {
+        setStoredNotionSyncSnapshot(projectId, nextSnapshot);
+        setStoredSyncSnapshot(nextSnapshot);
+        setLastSyncedFingerprint(nextSnapshot.overallFingerprint);
+        return;
+      }
+
       const BATCH_SIZE = 3;
-      const chunks: (typeof allProspects)[] = [[]];
-      for (let i = 0; i < allProspects.length; i += BATCH_SIZE) {
-        chunks.push(allProspects.slice(i, i + BATCH_SIZE));
+      const prospectsToSync = isInitialSync ? allProspects : changedProspects;
+      const chunks: (typeof allProspects)[] = [];
+      if (isInitialSync) {
+        chunks.push([]);
+        for (let i = 0; i < prospectsToSync.length; i += BATCH_SIZE) {
+          chunks.push(prospectsToSync.slice(i, i + BATCH_SIZE));
+        }
+      } else if (prospectsToSync.length === 0) {
+        chunks.push([]);
+      } else {
+        for (let i = 0; i < prospectsToSync.length; i += BATCH_SIZE) {
+          chunks.push(prospectsToSync.slice(i, i + BATCH_SIZE));
+        }
       }
 
       let totalSynced = 0;
@@ -643,7 +969,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       let totalUpdated = 0;
       let totalFailed = 0;
       let totalPulledFromNotion = 0;
-      let wasResync = false;
+      let wasResync = !isInitialSync;
       const allErrors: string[] = [];
       let resolvedUrl: string | null = null;
       let mergedPageIds: Record<string, string> = { ...notionProspectPageIds };
@@ -654,10 +980,12 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
       for (let idx = 0; idx < chunks.length; idx += 1) {
         const chunk = chunks[idx]!;
-        if (idx > 0 && allProspects.length > 0) {
+        if (chunk.length > 0 && prospectsToSync.length > 0) {
           setNotionNotice({
             tone: 'info',
-            text: `Syncing prospects to Notion (${Math.min(totalSynced + chunk.length, allProspects.length)}/${allProspects.length})…`,
+            text: isInitialSync
+              ? `Syncing prospects to Notion (${Math.min(totalSynced + chunk.length, prospectsToSync.length)}/${prospectsToSync.length})…`
+              : `Updating ${prospectsToSync.length} changed ${prospectsToSync.length === 1 ? 'lead' : 'leads'} in Notion (${Math.min(totalSynced + chunk.length, prospectsToSync.length)}/${prospectsToSync.length})…`,
           });
         }
 
@@ -666,7 +994,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             batchMode: true,
-            skipHubUpdate: idx > 0,
+            skipHubUpdate: idx > 0 || (!isInitialSync && !briefChanged && idx > 0),
             statsOverride,
             ...(idx === 0 ? { activeRecordIds } : {}),
             ...(activeSyncRecord ? { existingSync: activeSyncRecord } : {}),
@@ -791,16 +1119,33 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
           tone: 'error',
           text: `Synced ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} to Notion, with ${totalFailed} ${totalFailed === 1 ? 'warning' : 'warnings'}: ${allErrors[0] || 'Check Notion page permissions.'}`,
         });
-      } else if (wasResync) {
-        setNotionNotice({
-          tone: 'info',
-          text: `Updated Notion Campaign Hub — ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} synced (${totalCreated} added, ${totalUpdated} updated${pulledSuffix}).`,
-        });
       } else {
-        setNotionNotice({
-          tone: 'info',
-          text: `Synced Campaign Hub and ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} to Notion!`,
+        const syncedSnapshot = computeProjectSyncSnapshot({
+          brief: activeBrief,
+          configurationUpdatedAt: activeConfigUpdatedAt,
+          research: bundle?.research ?? [],
+          drafts: bundle?.drafts ?? [],
+          sentIds,
         });
+        setStoredNotionSyncSnapshot(projectId, syncedSnapshot);
+        setStoredSyncSnapshot(syncedSnapshot);
+        setLastSyncedFingerprint(syncedSnapshot.overallFingerprint);
+        setServerLastSyncedAt(new Date().toISOString());
+
+        if (wasResync) {
+          setNotionNotice({
+            tone: 'info',
+            text:
+              totalSynced > 0
+                ? `Updated ${totalSynced} changed ${totalSynced === 1 ? 'lead' : 'leads'} in Notion (${totalCreated} added, ${totalUpdated} updated${pulledSuffix}).`
+                : `Updated Notion Campaign Hub${pulledSuffix}.`,
+          });
+        } else {
+          setNotionNotice({
+            tone: 'info',
+            text: `Synced Campaign Hub and ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} to Notion!`,
+          });
+        }
       }
     } catch (err) {
       setNotionNotice({
@@ -909,13 +1254,15 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       return next;
     });
 
-    updateResearchReview(recordId, 'shortlisted', noteToKeep, nextRelationshipStatus);
+    const nextLeadStatus: LeadStatus = nextValue ? 'sent' : 'personalized';
+    updateResearchReview(recordId, 'shortlisted', noteToKeep, nextRelationshipStatus, nextLeadStatus);
     void saveDecision(
       projectId,
       recordId,
       'shortlisted',
       noteToKeep,
       nextValue ? 'contacted' : 'none',
+      nextLeadStatus,
     ).catch(() => undefined);
 
     setActionNotice(
@@ -948,16 +1295,18 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       return next;
     });
 
+    const nextLeadStatus: LeadStatus = nextValue ? 'sent' : 'personalized';
     for (const id of recordIds) {
       const existingEntry = researchList.find((e) => e.record.record_id === id);
       const noteToKeep = existingEntry?.review?.note ?? null;
-      updateResearchReview(id, 'shortlisted', noteToKeep, nextRelationshipStatus);
+      updateResearchReview(id, 'shortlisted', noteToKeep, nextRelationshipStatus, nextLeadStatus);
       void saveDecision(
         projectId,
         id,
         'shortlisted',
         noteToKeep,
         nextValue ? 'contacted' : 'none',
+        nextLeadStatus,
       ).catch(() => undefined);
     }
 
@@ -973,11 +1322,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const tabParam = params.get('tab');
-    if (tabParam === 'personalized' || tabParam === 'personalised' || tabParam === 'approved' || tabParam === 'shortlisted') setTab('shortlisted');
-    else if (tabParam === 'review' || tabParam === 'needs_review') setTab('needs_review');
-    else if (tabParam === 'sent') setTab('sent');
-    else if (tabParam === 'more' || tabParam === 'enrichment_requested') setTab('enrichment_requested');
-    else if (tabParam === 'rejected') setTab('rejected');
+    if (tabParam) {
+      setTab(normalizeTabId(tabParam));
+    }
     const idParam = params.get('id') || params.get('prospect');
     if (idParam) setSelectedId(idParam);
     if (params.get('settings') === '1') setSettingsOpen(true);
@@ -1107,38 +1454,32 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     return [...set];
   }, [research]);
 
-  // Counts per status tab (Sent is a distinct stage after Personalized)
+  // Counts per status tab (All + 7 Lead Statuses)
   const counts = useMemo(() => {
-    const map: Record<TabId, number> = {
+    const map: Record<LeadStatus | 'all', number> = {
       all: research.length,
-      needs_review: 0,
-      shortlisted: 0,
+      to_review: 0,
+      personalized: 0,
       sent: 0,
-      enrichment_requested: 0,
+      engaged: 0,
+      qualified: 0,
+      more_research: 0,
       rejected: 0,
     };
     for (const entry of research) {
-      const id = entry.record.record_id;
-      const status = rowMetaById.get(id)?.status ?? reviewStatus(entry);
-      const isSent = Boolean(sentIds[id] || entry.relationship_status === 'contacted');
-      if (isSent) {
-        map.sent += 1;
-      } else {
-        map[status] = (map[status] ?? 0) + 1;
-      }
+      const st = resolveLeadStatus(entry, sentIds);
+      map[st] = (map[st] ?? 0) + 1;
     }
     return map;
-  }, [research, sentIds, rowMetaById]);
+  }, [research, sentIds]);
 
   const approvedEntries = useMemo(
     () =>
       research.filter(
         (entry) =>
-          (rowMetaById.get(entry.record.record_id)?.status ?? reviewStatus(entry)) === 'shortlisted' &&
-          !sentIds[entry.record.record_id] &&
-          entry.relationship_status !== 'contacted',
+          resolveLeadStatus(entry, sentIds) === 'personalized',
       ),
-    [research, sentIds, rowMetaById],
+    [research, sentIds],
   );
 
   const readyDraftEntries = useMemo(
@@ -1180,12 +1521,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     const filtered = research.filter((entry) => {
       const id = entry.record.record_id;
       const meta = rowMetaById.get(id);
-      const status = meta?.status ?? reviewStatus(entry);
-      const isSent = Boolean(sentIds[id] || entry.relationship_status === 'contacted');
-      if (tab === 'sent') {
-        if (!isSent) return false;
-      } else if (tab !== 'all') {
-        if (isSent || status !== tab) return false;
+      const leadStatus = resolveLeadStatus(entry, sentIds);
+      if (tab !== 'all' && leadStatus !== tab) {
+        return false;
       }
       if (!matchesFilters(entry, filters)) return false;
       if (effectiveQuery) {
@@ -1386,7 +1724,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
         );
       } else {
         setCheckedIds({});
-        setTab('shortlisted');
+        setTab('personalized');
         const firstReady = returnedItems.find((item) => item.copy) ?? returnedItems[0];
         if (openDrawerAfter && firstReady) {
           setSelectedId(firstReady.record_id);
@@ -1409,40 +1747,75 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     }
   };
 
-  const tabDefs: Array<{ id: TabId; label: string; dot?: boolean }> = [
+  const tabDefs: Array<{ id: LeadStatus | 'all'; label: string; dot?: boolean; dotColor?: string }> = [
     { id: 'all', label: `All · ${counts.all}` },
-    { id: 'needs_review', label: `To review · ${counts.needs_review}` },
-    { id: 'shortlisted', label: `Personalized · ${counts.shortlisted}`, dot: true },
+    { id: 'to_review', label: `To review · ${counts.to_review}` },
+    { id: 'personalized', label: `Personalized · ${counts.personalized}`, dot: true, dotColor: '#8EE6B6' },
     { id: 'sent', label: `Sent · ${counts.sent}` },
-    { id: 'enrichment_requested', label: `More research · ${counts.enrichment_requested}` },
+    { id: 'engaged', label: `Engaged · ${counts.engaged}`, dot: true, dotColor: '#5ED3DF' },
+    { id: 'qualified', label: `Qualified · ${counts.qualified}`, dot: true, dotColor: '#5BD69A' },
+    { id: 'more_research', label: `More research · ${counts.more_research}` },
     { id: 'rejected', label: `Rejected · ${counts.rejected}` },
   ];
 
-  const isApprovedTab = tab === 'shortlisted';
-  const showDualBanners = tab === 'all' && (counts.needs_review > 0 || counts.shortlisted > 0);
+  const isApprovedTab = tab === 'personalized';
+  const showDualBanners = tab === 'all' && (counts.to_review > 0 || counts.personalized > 0);
 
   const handleQuickReview = () => {
-    const firstInVisible = visible.find((entry) => reviewStatus(entry) === 'needs_review');
+    const firstInVisible = visible.find((entry) => resolveLeadStatus(entry, sentIds) === 'to_review');
     if (firstInVisible) {
       setSelectedId(firstInVisible.record.record_id);
       return;
     }
-    const firstInAll = research.find((entry) => reviewStatus(entry) === 'needs_review');
+    const firstInAll = research.find((entry) => resolveLeadStatus(entry, sentIds) === 'to_review');
     if (firstInAll) {
-      setTab('needs_review');
+      setTab('to_review');
       setSelectedId(firstInAll.record.record_id);
     }
   };
 
   const handleViewDraftsBanner = () => {
-    setTab('shortlisted');
+    setTab('personalized');
     const firstWithDraft =
-      visible.find((entry) => reviewStatus(entry) === 'shortlisted' && draftByRecordId.get(entry.record.record_id)?.copy) ??
+      visible.find((entry) => resolveLeadStatus(entry, sentIds) === 'personalized' && draftByRecordId.get(entry.record.record_id)?.copy) ??
       readyDraftEntries[0] ??
       approvedEntries[0];
     if (firstWithDraft) {
       setSelectedId(firstWithDraft.record.record_id);
       return;
+    }
+  };
+
+  const handleStatusChange = async (entry: ResearchEntry, nextStatus: LeadStatus) => {
+    const recId = entry.record.record_id;
+    const { reviewStatus: revSt, relationshipStatus: relSt } =
+      leadStatusToReviewAndRelationship(nextStatus);
+    const note = entry.review?.note ?? null;
+
+    updateResearchReview(recId, revSt, note, relSt as any, nextStatus);
+
+    setSentIds((prev) => {
+      let next: Record<string, boolean>;
+      if (nextStatus === 'sent') {
+        next = { ...prev, [recId]: true };
+      } else {
+        next = { ...prev };
+        delete next[recId];
+      }
+      if (activeProject?.id) {
+        try {
+          localStorage.setItem(sentStorageKey(activeProject.id), JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
+
+    if (activeProject?.id) {
+      try {
+        await saveDecision(activeProject.id, recId, revSt, note, relSt as any, nextStatus);
+      } catch (err) {
+        setActionError((err as Error).message);
+      }
     }
   };
 
@@ -1492,7 +1865,16 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   };
 
   const cycleStatusTab = () => {
-    const order: TabId[] = ['all', 'needs_review', 'shortlisted', 'sent', 'enrichment_requested', 'rejected'];
+    const order: Array<LeadStatus | 'all'> = [
+      'all',
+      'to_review',
+      'personalized',
+      'sent',
+      'engaged',
+      'qualified',
+      'more_research',
+      'rejected',
+    ];
     const idx = order.indexOf(tab);
     setTab(order[(idx + 1) % order.length]!);
   };
@@ -1526,7 +1908,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               </div>
               <p className="m-0 text-sm text-[#A7ADB8]">{title}</p>
             </div>
-            {tab === 'shortlisted' || tab === 'sent' ? (
+            {tab === 'personalized' || tab === 'sent' ? (
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
@@ -1557,24 +1939,26 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
             <button
               type="button"
               onClick={handleSyncToNotion}
-              disabled={syncingNotion}
-              className={`${btnSecondary} h-11 px-4 text-[13px] inline-flex items-center gap-2`}
+              disabled={
+                checkingNotionSync ||
+                syncingNotion ||
+                (Boolean(notionUrl) && !hasUnsyncedNotionChanges)
+              }
+              className={`${btnSecondary} h-11 px-4 text-[13px] inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-45`}
               title={
-                notionUrl
-                  ? 'Push latest prospects, reviews, and outreach drafts to Notion'
-                  : 'Sync Campaign Brief, Prospect Database, and Outreach Drafts to Notion'
+                Boolean(notionUrl) && !hasUnsyncedNotionChanges
+                  ? 'All changes are already synced to Notion'
+                  : notionUrl
+                    ? 'Push latest lead statuses, prospects, and outreach templates to Notion'
+                    : 'Sync Campaign Brief, Prospect Database, and Outreach Drafts to Notion'
               }
             >
               {syncingNotion ? (
                 <Spinner size={15} />
               ) : (
-                <Icon name={notionUrl ? 'refresh' : 'plug'} size={15} />
+                <Icon name="plug" size={15} />
               )}
-              {syncingNotion
-                ? 'Syncing to Notion…'
-                : notionUrl
-                  ? 'Re-sync Notion'
-                  : 'Sync to Notion'}
+              {syncingNotion ? 'Syncing to Notion…' : 'Sync to Notion'}
             </button>
             <button type="button" onClick={() => openResearch()} className={`${btnPrimary} h-11 px-[18px]`}>
               <Icon name="plus" size={16} stroke={2.2} /> Find more prospects
@@ -1598,7 +1982,13 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                       : 'border-[#2A2F39] bg-[#171A20] font-medium text-[#F1F2F4] hover:border-[#3A3F4A]'
                   }`}
                 >
-                  {item.dot && <span aria-hidden="true" className="h-[7px] w-[7px] rounded-full bg-[#5BD69A]" />}
+                  {item.dot && (
+                    <span
+                      aria-hidden="true"
+                      className="h-[7px] w-[7px] rounded-full"
+                      style={{ backgroundColor: on ? '#0E1014' : item.dotColor || '#5BD69A' }}
+                    />
+                  )}
                   {item.label}
                 </button>
               );
@@ -1684,12 +2074,12 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
                   <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-[#F2C36B]" />
                   <span className="truncate text-sm text-[#E5D3A8]">
-                    <span className="font-semibold text-[#F2C36B]">{counts.needs_review} to review</span> · Select leads to personalize, reject or research
+                    <span className="font-semibold text-[#F2C36B]">{counts.to_review} to review</span> · Select leads to personalize, reject or research
                   </span>
                 </div>
                 <button
                   type="button"
-                  disabled={counts.needs_review === 0}
+                  disabled={counts.to_review === 0}
                   onClick={handleQuickReview}
                   className="h-9 shrink-0 rounded-[10px] bg-[#F2C36B] px-3.5 text-[13px] font-semibold text-[#0E1014] transition hover:opacity-95 disabled:opacity-40"
                 >
@@ -1703,14 +2093,14 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-[#5BD69A]" />
                   <span className="truncate text-sm text-[#B7D9C6]">
                     <span className="font-semibold text-[#8EE6B6]">
-                      {counts.shortlisted} personalized · drafts ready
+                      {counts.personalized} personalized · drafts ready
                     </span>
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
-                    disabled={counts.shortlisted === 0 || personalising}
+                    disabled={counts.personalized === 0 || personalising}
                     onClick={handleViewDraftsBanner}
                     className="h-9 shrink-0 rounded-[10px] border border-[#2F6B4B] bg-transparent px-3.5 text-[13px] font-semibold text-[#8EE6B6] transition hover:bg-[#153324] disabled:opacity-40"
                   >
@@ -1722,12 +2112,12 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
           )}
 
           {/* Banner for More Research Tab */}
-          {tab === 'enrichment_requested' && (
+          {tab === 'more_research' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#2E6B75] bg-[#12313A] py-3 pl-4 pr-3.5">
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <Icon name="search" size={17} className="text-[#5ED3DF]" />
                 <span className="text-sm text-[#B5D9DE]">
-                  <strong className="text-[#F1F2F4]">{counts.enrichment_requested} {counts.enrichment_requested === 1 ? 'lead' : 'leads'} flagged for more research.</strong> Click any lead to see instructions or run live research.
+                  <strong className="text-[#F1F2F4]">{counts.more_research} {counts.more_research === 1 ? 'lead' : 'leads'} flagged for more research.</strong> Click any lead to see instructions or run live research.
                 </span>
               </div>
             </div>
@@ -1753,7 +2143,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   {plural(selectedVisibleIds.length, 'lead')} selected
                 </span>
                 <span className="text-xs text-[#9BC4CA]">
-                  {tab === 'shortlisted'
+                  {tab === 'personalized'
                     ? `Mark selected leads as sent once you've sent their outreach to move ${selectedVisibleIds.length === 1 ? 'it' : 'them'} into the Sent tab.`
                     : tab === 'sent'
                       ? `Move selected leads back to the Personalized tab if outreach has not been sent yet.`
@@ -1777,7 +2167,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                     <Icon name="arrowLeft" size={14} />
                     Move {selectedVisibleIds.length} back to Personalized
                   </button>
-                ) : tab === 'shortlisted' ? (
+                ) : tab === 'personalized' ? (
                   <button
                     type="button"
                     onClick={() => markLeadsSent(selectedVisibleIds, true)}
@@ -2120,9 +2510,11 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                           )}
                           <td className="whitespace-nowrap border-b border-[#22262E] px-3.5 py-3">
                             <div className="flex items-center gap-1.5">
-                              <Pill bg={statusMeta.bg} fg={statusMeta.fg}>
-                                {statusMeta.label}
-                              </Pill>
+                              <LeadStatusSelector
+                                status={resolveLeadStatus(entry, sentIds)}
+                                onChange={(nextStatus) => handleStatusChange(entry, nextStatus)}
+                                compact
+                              />
                               {draft?.status === 'approved' && (
                                 <Pill bg="#26224A" fg="#CFC8FF">
                                   Draft approved
@@ -2135,7 +2527,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                             className="w-[1%] whitespace-nowrap border-b border-[#22262E] py-3 pl-7 pr-4 text-right"
                           >
                             <div className="inline-flex items-center justify-end gap-2">
-                              {status === 'shortlisted' || isSent || tab === 'shortlisted' || tab === 'sent' ? (
+                              {status === 'shortlisted' || isSent || tab === 'personalized' || tab === 'sent' ? (
                                 <>
                                   <button
                                     type="button"
@@ -2236,8 +2628,14 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
             const next = visible[idx + delta];
             if (next) setSelectedId(next.record.record_id);
           }}
-          onDecisionOptimistic={(nextStatus, nextNote) => {
-            updateResearchReview(selectedEntry.record.record_id, nextStatus, nextNote);
+          onDecisionOptimistic={(nextStatus, nextNote, nextRelationship, nextLeadStatus) => {
+            updateResearchReview(
+              selectedEntry.record.record_id,
+              nextStatus,
+              nextNote,
+              nextRelationship,
+              nextLeadStatus,
+            );
           }}
           onReloadBundle={reload}
           onRunResearch={(instructions) => void handleRunResearchForLead(selectedEntry, instructions)}
@@ -2388,7 +2786,12 @@ function ProspectDetailPanel({
   onPersonaliseBatch?: (recordIds: string[], currentLeadCfg?: LeadPersonalizationSettings) => void;
   onClose: () => void;
   onNavigate: (delta: -1 | 1) => void;
-  onDecisionOptimistic: (status: ReviewStatus, note: string | null) => void;
+  onDecisionOptimistic: (
+    status: ReviewStatus,
+    note: string | null,
+    relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
+    leadStatus?: LeadStatus | null,
+  ) => void;
   onReloadBundle?: () => Promise<void>;
   onRunResearch?: (instructions: string) => void;
   onDecisionNotice?: (msg: string) => void;
@@ -2660,15 +3063,80 @@ function ProspectDetailPanel({
     locationOf(entry) || (entry.record.researched_at ? `Found ${shortDate(entry.record.researched_at)}` : null),
   ].filter(Boolean);
 
-  const commitDecision = async (nextStatus: ReviewStatus, customNote?: string) => {
+  const currentLeadStatus = resolveLeadStatus(
+    entry,
+    isSent ? { [entry.record.record_id]: true } : undefined,
+  );
+
+  const handleLeadStatusChange = async (nextLeadStatus: LeadStatus) => {
+    const { reviewStatus: nextRevStatus, relationshipStatus: nextRelStatus } =
+      leadStatusToReviewAndRelationship(nextLeadStatus);
+    const finalNote = note.trim() || (nextLeadStatus === 'rejected' ? 'Rejected by user' : null);
+
+    if (nextLeadStatus === 'sent' && !isSent) {
+      onToggleSent();
+    } else if (nextLeadStatus !== 'sent' && isSent) {
+      onToggleSent();
+    }
+
+    setSaving(true);
+    setError(null);
+    onDecisionOptimistic(nextRevStatus, finalNote, nextRelStatus, nextLeadStatus);
+    try {
+      await saveDecision(
+        projectId,
+        entry.record.record_id,
+        nextRevStatus,
+        finalNote,
+        nextRelStatus,
+        nextLeadStatus,
+      );
+      setNoteSaved(true);
+      setMoreResearchOpen(false);
+      if (onReloadBundle) {
+        await onReloadBundle();
+      }
+      onDecisionNotice?.(`Updated ${name} status to ${LEAD_STATUS_CONFIG[nextLeadStatus].label}.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const commitDecision = async (
+    nextStatus: ReviewStatus,
+    customNote?: string,
+    relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
+    nextLeadStatus?: LeadStatus | null,
+  ) => {
     const finalNote = (customNote !== undefined ? customNote : note).trim();
     const noteToSave = finalNote || (nextStatus === 'rejected' ? 'Rejected by user' : null);
+    const computedLeadStatus: LeadStatus =
+      nextLeadStatus ??
+      (nextStatus === 'rejected'
+        ? 'rejected'
+        : nextStatus === 'enrichment_requested'
+          ? 'more_research'
+          : nextStatus === 'shortlisted'
+            ? hasDraft
+              ? 'personalized'
+              : 'to_review'
+            : 'to_review');
+
     setSaving(true);
     setError(null);
     // Optimistically update in place so the user never loses their position
-    onDecisionOptimistic(nextStatus, noteToSave);
+    onDecisionOptimistic(nextStatus, noteToSave, relationshipStatus, computedLeadStatus);
     try {
-      await saveDecision(projectId, entry.record.record_id, nextStatus, noteToSave);
+      await saveDecision(
+        projectId,
+        entry.record.record_id,
+        nextStatus,
+        noteToSave,
+        relationshipStatus,
+        computedLeadStatus,
+      );
       setNoteSaved(true);
       setMoreResearchOpen(false);
       if (onReloadBundle) {
@@ -3289,12 +3757,19 @@ function ProspectDetailPanel({
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6 pt-2">
         {/* Header info */}
         <div className="flex flex-col gap-2">
-          <h2 className={`${serif} m-0 text-[30px] leading-[1.12]`}>{name}</h2>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <h2 className={`${serif} m-0 text-[30px] leading-[1.12]`}>{name}</h2>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-[#7D8491]">Lead status:</span>
+              <LeadStatusSelector
+                status={currentLeadStatus}
+                onChange={(next) => void handleLeadStatusChange(next)}
+                disabled={saving}
+              />
+            </div>
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-sm text-[#A7ADB8]">
             <span>{metaParts.join(' · ') || 'Found by research'}</span>
-            <Pill bg={statusMeta.bg} fg={statusMeta.fg}>
-              {statusMeta.label}
-            </Pill>
             {isApproved && (
               <button
                 type="button"

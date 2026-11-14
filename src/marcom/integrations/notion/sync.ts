@@ -20,12 +20,16 @@ import {
   NotionApiError,
   notionFetch,
   queryNotionDatabaseRows,
+  queryNotionSourcesDatabaseRows,
+  queryNotionOutreachDatabaseRows,
   replaceNotionPageBlocks,
   searchNotionAccessiblePages,
   updateNotionBlock,
   updateNotionDatabase,
   updateNotionPage,
   type NotionBlockChild,
+  type NotionSourceRowSnapshot,
+  type NotionOutreachRowSnapshot,
 } from './client';
 import {
   buildCampaignBriefBlocks,
@@ -34,6 +38,12 @@ import {
   buildProspectPageProperties,
   buildProspectsDatabaseProperties,
   buildProspectsDatabaseSchema,
+  buildSourcesDatabaseSchema,
+  buildSourcePageProperties,
+  buildSourcePageBodyBlocks,
+  buildOutreachMessagesDatabaseSchema,
+  buildOutreachMessagePageProperties,
+  buildOutreachMessagePageBodyBlocks,
   bulletItem,
   callout,
   normalizeEmail,
@@ -43,7 +53,15 @@ import {
   richText,
   type CampaignBriefSyncStats,
   type ProspectBodyBlockOptions,
+  type OutreachMessageItem,
 } from './builder';
+import {
+  LEAD_STATUS_CONFIG,
+  leadStatusToReviewAndRelationship,
+  mapNotionLeadStatusToMarcom,
+  resolveLeadStatus,
+} from '@/marcom/research/status';
+import { messageFor, subjectFor } from '@/components/workspace/format';
 import {
   getProjectNotionConnection,
   getProjectNotionSync,
@@ -112,19 +130,46 @@ async function ensureMissingDatabaseColumns(
   accessToken: string,
   databaseId: string,
   existingProperties: Record<string, any>,
+  options?: { sourcesDatabaseId?: string; outreachDatabaseId?: string },
 ): Promise<void> {
-  const desired = buildProspectsDatabaseProperties();
-  const missing: Record<string, any> = {};
+  const desired = buildProspectsDatabaseProperties(options);
+  const updates: Record<string, any> = {};
 
   for (const [propName, propSchema] of Object.entries(desired)) {
     if (propName === 'Prospect') continue; // Never overwrite title column
     if (!(propName in existingProperties)) {
-      missing[propName] = propSchema;
+      updates[propName] = propSchema;
+    } else if (
+      (propName === 'Lead Status' || propName === 'Review Status') &&
+      propSchema?.select?.options
+    ) {
+      const existingOpts: Array<{ name: string }> =
+        existingProperties[propName]?.select?.options || [];
+      const existingNames = new Set(existingOpts.map((o) => o.name));
+      const desiredOpts: Array<{ name: string; color?: string }> = propSchema.select.options;
+      const hasMissingOption = desiredOpts.some((o) => !existingNames.has(o.name));
+      if (hasMissingOption) {
+        const mergedOptions = [...existingOpts];
+        for (const opt of desiredOpts) {
+          if (!existingNames.has(opt.name)) {
+            mergedOptions.push(opt);
+          }
+        }
+        updates[propName] = {
+          select: {
+            options: mergedOptions,
+          },
+        };
+      }
     }
   }
 
-  if (Object.keys(missing).length > 0) {
-    await updateNotionDatabase(accessToken, databaseId, { properties: missing });
+  if (Object.keys(updates).length > 0) {
+    try {
+      await updateNotionDatabase(accessToken, databaseId, { properties: updates });
+    } catch {
+      // Non-fatal if relations or selects cannot be added at this time
+    }
   }
 }
 
@@ -227,12 +272,19 @@ function mapNotionReviewStatusToMarcom(
 ): 'needs_review' | 'shortlisted' | 'rejected' | 'enrichment_requested' | null {
   if (!notionReviewStatus) return null;
   const norm = notionReviewStatus.trim().toLowerCase();
-  if (norm === 'shortlisted' || norm === 'personalized' || norm === 'sent / contacted') {
+  if (
+    norm === 'shortlisted' ||
+    norm === 'personalized' ||
+    norm === 'sent / contacted' ||
+    norm === 'sent' ||
+    norm === 'engaged' ||
+    norm === 'qualified'
+  ) {
     return 'shortlisted';
   }
   if (norm === 'rejected') return 'rejected';
-  if (norm === 'more research needed') return 'enrichment_requested';
-  if (norm === 'needs review') return 'needs_review';
+  if (norm === 'more research needed' || norm === 'more research') return 'enrichment_requested';
+  if (norm === 'needs review' || norm === 'to review') return 'needs_review';
   return null;
 }
 
@@ -1108,6 +1160,251 @@ async function markNotionPageRemovedInMarcom(
   }
 }
 
+async function syncSourcesAndMessagesForLead(params: {
+  accessToken: string;
+  recId: string;
+  prospectName: string;
+  leadPageId: string;
+  workingEntry: ResearchEntry;
+  matchingDraft?: PersonalizationEntry;
+  sourcesDatabaseId?: string;
+  outreachDatabaseId?: string;
+  existingSourceBySourceId: Map<string, string>;
+  existingSourceByUrl: Map<string, string>;
+  existingOutreachByMessageId: Map<string, string>;
+  sourcePageIds: Record<string, string>;
+  messagePageIds: Record<string, string>;
+  errors: string[];
+}): Promise<{
+  sourcePageIdsForProspect: string[];
+  messagePageIdsForProspect: string[];
+  sourcesSyncedCount: number;
+  messagesSyncedCount: number;
+}> {
+  const {
+    accessToken,
+    recId,
+    prospectName,
+    leadPageId,
+    workingEntry,
+    matchingDraft,
+    sourcesDatabaseId,
+    outreachDatabaseId,
+    existingSourceBySourceId,
+    existingSourceByUrl,
+    existingOutreachByMessageId,
+    sourcePageIds,
+    messagePageIds,
+    errors,
+  } = params;
+
+  const sourcePageIdsForProspect: string[] = [];
+  const messagePageIdsForProspect: string[] = [];
+  let sourcesSyncedCount = 0;
+  let messagesSyncedCount = 0;
+
+  // 1. Sync Research Sources as individual records with clickable URLs
+  if (
+    sourcesDatabaseId &&
+    Array.isArray(workingEntry.record.sources) &&
+    workingEntry.record.sources.length > 0
+  ) {
+    for (const src of workingEntry.record.sources) {
+      if (!src?.url && !src?.title) continue;
+      const sourceKey = `${recId}:${src.id}`;
+      try {
+        const targetSourcePageId =
+          existingSourceBySourceId.get(sourceKey) ||
+          existingSourceByUrl.get(`${recId}:${src.url}`) ||
+          sourcePageIds[sourceKey] ||
+          null;
+
+        const evidenceList = (workingEntry.record.evidence || []).filter((ev) =>
+          ev.source_ids?.includes(src.id),
+        );
+        const evidenceSnippet = evidenceList.map((ev) => ev.claim).join('; ') || null;
+
+        const sourceProps = buildSourcePageProperties(
+          src,
+          {
+            recordId: recId,
+            name: prospectName,
+            researchedAt: workingEntry.record.researched_at,
+          },
+          leadPageId,
+          evidenceSnippet,
+        );
+        const sourceBlocks = buildSourcePageBodyBlocks(
+          src,
+          { name: prospectName },
+          evidenceList,
+        );
+
+        if (targetSourcePageId) {
+          await updateNotionPage(accessToken, targetSourcePageId, { properties: sourceProps });
+          sourcePageIdsForProspect.push(targetSourcePageId);
+          sourcePageIds[sourceKey] = targetSourcePageId;
+          sourcesSyncedCount += 1;
+        } else {
+          const createdSource = await createNotionPage(accessToken, {
+            parent: { database_id: sourcesDatabaseId },
+            icon: { type: 'emoji', emoji: '🔗' },
+            properties: sourceProps,
+            children: sourceBlocks.slice(0, 80),
+          });
+          sourcePageIdsForProspect.push(createdSource.id);
+          sourcePageIds[sourceKey] = createdSource.id;
+          existingSourceBySourceId.set(sourceKey, createdSource.id);
+          sourcesSyncedCount += 1;
+        }
+      } catch (srcErr) {
+        const msg = (srcErr as Error).message || 'Unknown error';
+        errors.push(`Failed to sync source "${src.title || src.url}" for ${prospectName}: ${msg}`);
+      }
+    }
+  }
+
+  // 2. Sync Outreach Messages across supported platforms (Email, LinkedIn, Follow-up, etc.)
+  if (outreachDatabaseId && matchingDraft?.copy) {
+    const copy = matchingDraft.copy;
+    const messageItems: OutreachMessageItem[] = [];
+
+    const baseStatus: 'Draft Ready' | 'Approved' | 'Needs Revision' | 'Sent' | 'Rejected' =
+      workingEntry.relationship_status === 'contacted'
+        ? 'Sent'
+        : matchingDraft.status === 'approved'
+          ? 'Approved'
+          : matchingDraft.status === 'rejected'
+            ? 'Rejected'
+            : matchingDraft.status === 'needs_more_research'
+              ? 'Needs Revision'
+              : 'Draft Ready';
+
+    // Email
+    if (copy.email_body) {
+      messageItems.push({
+        messageKey: `${recId}:email`,
+        recordId: recId,
+        prospectName,
+        platform: 'Email',
+        subject: matchingDraft.copy.subject_lines?.[0]?.text || null,
+        content: copy.email_body,
+        status: baseStatus,
+        createdAt: matchingDraft.generated_at,
+        updatedAt: matchingDraft.updated_at,
+        sentAt: workingEntry.relationship_status === 'contacted' ? matchingDraft.updated_at : null,
+        version: 1,
+      });
+    }
+
+    // LinkedIn
+    if (copy.linkedin_message) {
+      messageItems.push({
+        messageKey: `${recId}:linkedin`,
+        recordId: recId,
+        prospectName,
+        platform: 'LinkedIn',
+        content: copy.linkedin_message,
+        status: baseStatus,
+        createdAt: matchingDraft.generated_at,
+        updatedAt: matchingDraft.updated_at,
+        sentAt: workingEntry.relationship_status === 'contacted' ? matchingDraft.updated_at : null,
+        version: 1,
+      });
+    }
+
+    // Follow-up Email
+    if (copy.follow_up_body) {
+      const topSubj = matchingDraft.copy.subject_lines?.[0]?.text;
+      messageItems.push({
+        messageKey: `${recId}:follow_up`,
+        recordId: recId,
+        prospectName,
+        platform: 'Follow-up Email',
+        subject: topSubj ? `Follow-up: ${topSubj}` : null,
+        content: copy.follow_up_body,
+        status: 'Draft Ready',
+        createdAt: matchingDraft.generated_at,
+        updatedAt: matchingDraft.updated_at,
+        version: 1,
+      });
+    }
+
+    // Previous versions
+    if (Array.isArray(matchingDraft.previous_versions)) {
+      for (const prev of matchingDraft.previous_versions) {
+        if (prev.copy?.email_body) {
+          messageItems.push({
+            messageKey: `${recId}:email:v${prev.version}`,
+            recordId: recId,
+            prospectName,
+            platform: 'Email',
+            subject: prev.copy.subject_lines?.[0]?.text || null,
+            content: prev.copy.email_body,
+            status: 'Needs Revision',
+            createdAt: prev.generated_at,
+            updatedAt: prev.generated_at,
+            version: prev.version,
+          });
+        }
+        if (prev.copy?.linkedin_message) {
+          messageItems.push({
+            messageKey: `${recId}:linkedin:v${prev.version}`,
+            recordId: recId,
+            prospectName,
+            platform: 'LinkedIn',
+            content: prev.copy.linkedin_message,
+            status: 'Needs Revision',
+            createdAt: prev.generated_at,
+            updatedAt: prev.generated_at,
+            version: prev.version,
+          });
+        }
+      }
+    }
+
+    for (const item of messageItems) {
+      try {
+        const targetMsgPageId =
+          existingOutreachByMessageId.get(item.messageKey) ||
+          messagePageIds[item.messageKey] ||
+          null;
+
+        const msgProps = buildOutreachMessagePageProperties(item, leadPageId);
+        const msgBlocks = buildOutreachMessagePageBodyBlocks(item);
+
+        if (targetMsgPageId) {
+          await updateNotionPage(accessToken, targetMsgPageId, { properties: msgProps });
+          messagePageIdsForProspect.push(targetMsgPageId);
+          messagePageIds[item.messageKey] = targetMsgPageId;
+          messagesSyncedCount += 1;
+        } else {
+          const createdMsg = await createNotionPage(accessToken, {
+            parent: { database_id: outreachDatabaseId },
+            icon: { type: 'emoji', emoji: '✉️' },
+            properties: msgProps,
+            children: msgBlocks.slice(0, 80),
+          });
+          messagePageIdsForProspect.push(createdMsg.id);
+          messagePageIds[item.messageKey] = createdMsg.id;
+          existingOutreachByMessageId.set(item.messageKey, createdMsg.id);
+          messagesSyncedCount += 1;
+        }
+      } catch (msgErr) {
+        const msg = (msgErr as Error).message || 'Unknown error';
+        errors.push(`Failed to sync message (${item.platform}) for ${prospectName}: ${msg}`);
+      }
+    }
+  }
+
+  return {
+    sourcePageIdsForProspect,
+    messagePageIdsForProspect,
+    sourcesSyncedCount,
+    messagesSyncedCount,
+  };
+}
+
 export async function syncProjectToNotion(
   options: NotionSyncOptions,
   accessToken: string,
@@ -1153,12 +1450,20 @@ export async function syncProjectToNotion(
   let campaignPageUrl = '';
   let existingHubTitle: string | null = null;
   let existingHubLastEditedTime: string | null = null;
-  const priorLastSyncedAt = storedSync?.priorLastSyncedAt || storedSync?.lastSyncedAt || null;
+  const priorLastSyncedAt = options.skipHubUpdate
+    ? storedSync?.priorLastSyncedAt || storedSync?.lastSyncedAt || null
+    : storedSync?.lastSyncedAt || null;
   let databaseId = '';
   let databaseUrl = '';
+  const sourcesDatabaseId = '';
+  const sourcesDatabaseUrl = '';
+  const outreachDatabaseId = '';
+  const outreachDatabaseUrl = '';
   const prospectPageIds: Record<string, string> = {
     ...(storedSync?.prospectPageIds || {}),
   };
+  const sourcePageIds: Record<string, string> = {};
+  const messagePageIds: Record<string, string> = {};
 
   if (
     options.skipHubUpdate &&
@@ -1321,7 +1626,26 @@ export async function syncProjectToNotion(
       prospectPageIds,
       syncedCount: 0,
       lastSyncedAt: nowIso,
+      priorLastSyncedAt,
     }).catch(() => undefined);
+  }
+
+  // Ensure only 1 database exists on the Campaign Hub page (archive any legacy extra child databases)
+  if (isResync && !options.skipHubUpdate && campaignPageId && databaseId) {
+    try {
+      const hubChildren = await listNotionBlockChildren(accessToken, campaignPageId);
+      const normMainDbId = databaseId.replace(/-/g, '').toLowerCase();
+      for (const blk of hubChildren) {
+        if (
+          blk.type === 'child_database' &&
+          blk.id.replace(/-/g, '').toLowerCase() !== normMainDbId
+        ) {
+          await updateNotionBlock(accessToken, blk.id, { archived: true }).catch(() => null);
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
   }
 
   // 3. If re-syncing, index existing rows in the database to prevent duplicates and capture Notion edits
@@ -1330,6 +1654,44 @@ export async function syncProjectToNotion(
   const rowSnapshotByPageId = new Map<string, NotionDatabaseRowSnapshot>();
   let existingRowsSnapshot: NotionDatabaseRowSnapshot[] =
     storedSync?.existingRowsSnapshot ?? [];
+
+  const existingSourceBySourceId = new Map<string, string>();
+  const existingSourceByUrl = new Map<string, string>();
+  if (sourcesDatabaseId) {
+    try {
+      const existingSources = await queryNotionSourcesDatabaseRows(accessToken, sourcesDatabaseId);
+      for (const s of existingSources) {
+        if (s.sourceId) {
+          existingSourceBySourceId.set(s.sourceId, s.id);
+          sourcePageIds[s.sourceId] = s.id;
+        }
+        if (s.prospectRecordId && s.linkUrl) {
+          existingSourceByUrl.set(`${s.prospectRecordId}:${s.linkUrl}`, s.id);
+        }
+      }
+    } catch {
+      for (const [k, id] of Object.entries(sourcePageIds)) {
+        if (id) existingSourceBySourceId.set(k, id);
+      }
+    }
+  }
+
+  const existingOutreachByMessageId = new Map<string, string>();
+  if (outreachDatabaseId) {
+    try {
+      const existingOutreach = await queryNotionOutreachDatabaseRows(accessToken, outreachDatabaseId);
+      for (const o of existingOutreach) {
+        if (o.messageId) {
+          existingOutreachByMessageId.set(o.messageId, o.id);
+          messagePageIds[o.messageId] = o.id;
+        }
+      }
+    } catch {
+      for (const [k, id] of Object.entries(messagePageIds)) {
+        if (id) existingOutreachByMessageId.set(k, id);
+      }
+    }
+  }
 
   if (isResync && options.skipHubUpdate) {
     for (const [recId, pageId] of Object.entries(prospectPageIds)) {
@@ -1400,6 +1762,8 @@ export async function syncProjectToNotion(
   let syncedCount = 0;
   let createdCount = 0;
   let updatedCount = 0;
+  let sourcesSynced = 0;
+  let messagesSynced = 0;
   const errors: string[] = [];
   const lastSyncedMs =
     options.skipHubUpdate && priorLastSyncedAt
@@ -1430,16 +1794,9 @@ export async function syncProjectToNotion(
       if (targetPageId) {
         try {
           const rowSnapshot = rowSnapshotByPageId.get(targetPageId);
-          const existingBlocks = await listNotionBlockChildren(accessToken, targetPageId);
-          const pageOutreach = extractNotionOutreachFromBlocks(existingBlocks);
-
           const rowEditMs = rowSnapshot?.lastEditedTime
             ? Date.parse(rowSnapshot.lastEditedTime)
             : 0;
-          const notionEditMs = Math.max(
-            Number.isFinite(rowEditMs) ? rowEditMs : 0,
-            pageOutreach.maxBlockEditMs,
-          );
           const marcomDraftMs = matchingDraft?.updated_at
             ? Date.parse(matchingDraft.updated_at)
             : matchingDraft?.generated_at
@@ -1448,6 +1805,47 @@ export async function syncProjectToNotion(
           const marcomReviewMs = workingEntry.review?.reviewed_at
             ? Date.parse(workingEntry.review.reviewed_at)
             : 0;
+          const marcomResearchMs = workingEntry.record.researched_at
+            ? Date.parse(workingEntry.record.researched_at)
+            : 0;
+
+          const isNotionRowEditedAfterSync =
+            lastSyncedMs > 0 && rowEditMs > lastSyncedMs + 2000;
+          const isMarcomDraftEditedAfterSync =
+            lastSyncedMs > 0 && marcomDraftMs > lastSyncedMs + 2000;
+          const isMarcomResearchEditedAfterSync =
+            lastSyncedMs > 0 && marcomResearchMs > lastSyncedMs + 2000;
+          const isDraftNewlyGenerated =
+            Boolean(matchingDraft?.copy?.email_body) &&
+            rowSnapshot !== undefined &&
+            !rowSnapshot.primaryEmailDraft &&
+            rowSnapshot.outreachStatus === 'Pending Generation';
+
+          const shouldInspectOrUpdateBlocks =
+            !rowSnapshot ||
+            lastSyncedMs === 0 ||
+            isNotionRowEditedAfterSync ||
+            isMarcomDraftEditedAfterSync ||
+            isMarcomResearchEditedAfterSync ||
+            isDraftNewlyGenerated;
+
+          const existingBlocks = shouldInspectOrUpdateBlocks
+            ? await listNotionBlockChildren(accessToken, targetPageId)
+            : [];
+          const pageOutreach = shouldInspectOrUpdateBlocks
+            ? extractNotionOutreachFromBlocks(existingBlocks)
+            : {
+                subjectLine: null,
+                emailBody: null,
+                linkedinMessage: null,
+                executiveOverview: null,
+                maxBlockEditMs: 0,
+              };
+
+          const notionEditMs = Math.max(
+            Number.isFinite(rowEditMs) ? rowEditMs : 0,
+            pageOutreach.maxBlockEditMs,
+          );
 
           // 4a. Reconcile Prospect Research fields (Name, Role, Org, Location, Contacts, Fit Score, Summary)
           const researchReconciled = reconcileProspectResearchFromNotion({
@@ -1594,13 +1992,54 @@ export async function syncProjectToNotion(
             }
           }
 
-          // 4d. Reconcile Review Status & Sent / Contacted status changes made in Notion database
+          // 4d. Reconcile Review Status & Lead Status changes made in Notion database
           const isMarcomReviewEditedSinceSync =
             lastSyncedMs > 0 &&
             marcomReviewMs > lastSyncedMs + 2000 &&
             marcomReviewMs > rowEditMs;
 
-          if (!isMarcomReviewEditedSinceSync && (rowSnapshot?.reviewStatus || rowSnapshot?.outreachStatus)) {
+          const isNotionRowEditedSinceSync =
+            lastSyncedMs > 0 &&
+            rowEditMs > lastSyncedMs + 2000 &&
+            rowEditMs > marcomReviewMs;
+
+          if (
+            !isMarcomReviewEditedSinceSync &&
+            isNotionRowEditedSinceSync &&
+            (rowSnapshot?.leadStatus || rowSnapshot?.reviewStatus || rowSnapshot?.outreachStatus)
+          ) {
+            // Check Lead Status changes first
+            if (rowSnapshot?.leadStatus) {
+              const mappedLead = mapNotionLeadStatusToMarcom(rowSnapshot.leadStatus);
+              const currentResolved = resolveLeadStatus(workingEntry);
+              const expectedLead = LEAD_STATUS_CONFIG[currentResolved]?.notionName;
+              if (mappedLead && rowSnapshot.leadStatus !== expectedLead && mappedLead !== workingEntry.lead_status) {
+                const { reviewStatus, relationshipStatus } = leadStatusToReviewAndRelationship(mappedLead);
+                const reviewIso = rowEditMs > 0 ? new Date(rowEditMs).toISOString() : nowIso;
+                workingEntry = {
+                  ...workingEntry,
+                  lead_status: mappedLead,
+                  relationship_status: relationshipStatus as any,
+                  review: {
+                    project_id: projectId,
+                    record_id: recId,
+                    status: reviewStatus,
+                    note: workingEntry.review?.note ?? 'Lead status updated in Notion',
+                    reviewed_at: reviewIso,
+                    reviewed_by: 'notion-sync',
+                  },
+                };
+                reconciledChanges.updatedReviews.push({
+                  recordId: recId,
+                  status: reviewStatus,
+                  leadStatus: mappedLead,
+                  relationshipStatus: relationshipStatus as any,
+                  note: 'Lead status updated in Notion',
+                });
+                reconciledChanges.pulledCount += 1;
+              }
+            }
+
             const expectedProps = buildProspectPageProperties(workingEntry, matchingDraft);
             const expectedNotionReview: string | undefined =
               expectedProps['Review Status']?.select?.name;
@@ -1615,16 +2054,21 @@ export async function syncProjectToNotion(
               expectedNotionOutreach !== 'Sent';
 
             if (reviewChangedInNotion || outreachMarkedSentInNotion) {
+              const mappedLeadFromReview = mapNotionLeadStatusToMarcom(rowSnapshot.reviewStatus);
               const mappedReview =
                 mapNotionReviewStatusToMarcom(rowSnapshot.reviewStatus) ??
                 (outreachMarkedSentInNotion ? 'shortlisted' : null);
-              const nextRelationshipStatus: 'contacted' | null =
-                rowSnapshot.reviewStatus?.trim().toLowerCase() === 'sent / contacted' ||
-                (outreachMarkedSentInNotion && !reviewChangedInNotion)
-                  ? 'contacted'
-                  : null;
-              const currentRelationshipStatus: 'contacted' | null =
-                workingEntry.relationship_status === 'contacted' ? 'contacted' : null;
+              const nextRelationshipStatus: 'contacted' | 'engaged' | 'qualified' | null =
+                mappedLeadFromReview === 'qualified'
+                  ? 'qualified'
+                  : mappedLeadFromReview === 'engaged'
+                    ? 'engaged'
+                    : rowSnapshot.reviewStatus?.trim().toLowerCase() === 'sent / contacted' ||
+                        rowSnapshot.reviewStatus?.trim().toLowerCase() === 'sent' ||
+                        (outreachMarkedSentInNotion && !reviewChangedInNotion)
+                      ? 'contacted'
+                      : null;
+              const currentRelationshipStatus = workingEntry.relationship_status ?? null;
 
               if (
                 mappedReview &&
@@ -1633,9 +2077,13 @@ export async function syncProjectToNotion(
               ) {
                 const reviewIso =
                   rowEditMs > 0 ? new Date(rowEditMs).toISOString() : nowIso;
+                const nextLeadStatus =
+                  mappedLeadFromReview ||
+                  (nextRelationshipStatus === 'contacted' ? 'sent' : undefined);
                 workingEntry = {
                   ...workingEntry,
-                  relationship_status: nextRelationshipStatus,
+                  ...(nextLeadStatus ? { lead_status: nextLeadStatus } : {}),
+                  relationship_status: nextRelationshipStatus as any,
                   review: {
                     project_id: projectId,
                     record_id: recId,
@@ -1648,6 +2096,7 @@ export async function syncProjectToNotion(
                 reconciledChanges.updatedReviews.push({
                   recordId: recId,
                   status: mappedReview,
+                  ...(nextLeadStatus ? { leadStatus: nextLeadStatus } : {}),
                   note: workingEntry.review?.note ?? 'Status updated in Notion',
                   relationshipStatus: nextRelationshipStatus,
                 });
@@ -1656,25 +2105,55 @@ export async function syncProjectToNotion(
             }
           }
 
+          sourcesSynced += Array.isArray(workingEntry.record.sources)
+            ? workingEntry.record.sources.length
+            : 0;
+          if (matchingDraft?.copy) {
+            messagesSynced +=
+              (matchingDraft.copy.email_body ? 2 : 0) +
+              (matchingDraft.copy.linkedin_message ? 2 : 0) +
+              (matchingDraft.copy.follow_up_body ? 1 : 0);
+          }
+
           const properties = buildProspectPageProperties(workingEntry, matchingDraft);
-          const bodyBlocks = buildProspectPageBodyBlocks(
-            workingEntry,
-            matchingDraft,
-            bodyOptions,
-          );
 
           // If Marcom did not modify the outreach draft copy, never overwrite Notion draft cells
           // so any inline user comments or formatting in Notion table cells are fully preserved
-          if (!allowOutreachMutation) {
+          if (!allowOutreachMutation && !isDraftNewlyGenerated) {
             delete properties['Primary Email Draft'];
             delete properties['Top Subject Line'];
             delete properties['LinkedIn / DM Draft'];
+            delete properties['WhatsApp Draft'];
+            delete properties['Website Form Draft'];
+            delete properties['Follow-Up Email Draft'];
           }
 
           // If prospect fields in Notion already match Marcom, omit them from updateNotionPage
           if (rowSnapshot) {
+            if (!isMarcomResearchEditedAfterSync) {
+              delete properties.Verification;
+              delete properties.Entity;
+              delete properties['Best Channel'];
+              delete properties.Sources;
+              delete properties['Record ID'];
+              delete properties['Researched Date'];
+              delete properties['Research Source Links'];
+              if (rowSnapshot.location !== undefined) delete properties.Location;
+              if (rowSnapshot.email !== undefined) delete properties.Email;
+              if (rowSnapshot.phone !== undefined) delete properties.Phone;
+              if (rowSnapshot.linkedinUrl !== undefined) delete properties.LinkedIn;
+              if (rowSnapshot.websiteUrl !== undefined) delete properties.Website;
+              if (rowSnapshot.qualificationRating) delete properties['Qualification Rating'];
+              if (rowSnapshot.targetSegment) delete properties['Target Segment'];
+            }
             if (rowSnapshot.prospectName && rowSnapshot.prospectName === prospectName) {
               delete properties.Prospect;
+            }
+            if (
+              rowSnapshot.leadStatus &&
+              rowSnapshot.leadStatus === properties['Lead Status']?.select?.name
+            ) {
+              delete properties['Lead Status'];
             }
             if (
               rowSnapshot.reviewStatus &&
@@ -1689,14 +2168,14 @@ export async function syncProjectToNotion(
               delete properties['Outreach Status'];
             }
             if (
-              rowSnapshot.role &&
-              rowSnapshot.role === (workingEntry.record.role || '')
+              rowSnapshot.role !== undefined &&
+              (rowSnapshot.role || '') === (workingEntry.record.role || '')
             ) {
               delete properties['Role / Title'];
             }
             if (
-              rowSnapshot.organisation &&
-              rowSnapshot.organisation === (workingEntry.record.organisation || '')
+              rowSnapshot.organisation !== undefined &&
+              (rowSnapshot.organisation || '') === (workingEntry.record.organisation || '')
             ) {
               delete properties['Organisation'];
             }
@@ -1708,24 +2187,36 @@ export async function syncProjectToNotion(
             }
           }
 
-          if (Object.keys(properties).length > 0) {
+          const hasPropertyChanges = Object.keys(properties).length > 0;
+          if (hasPropertyChanges) {
             await updateNotionPage(accessToken, targetPageId, {
               icon: { type: 'emoji', emoji: rowEmoji },
               properties,
             });
           }
-          await replaceNotionPageBlocks(
-            accessToken,
-            targetPageId,
-            bodyBlocks,
-            existingBlocks,
-            {
-              allowOutreachMutation,
-              allowSummaryCalloutMutation: !researchReconciled.changed,
-            },
-          );
+
+          if (shouldInspectOrUpdateBlocks) {
+            const bodyBlocks = buildProspectPageBodyBlocks(
+              workingEntry,
+              matchingDraft,
+              bodyOptions,
+            );
+            await replaceNotionPageBlocks(
+              accessToken,
+              targetPageId,
+              bodyBlocks,
+              existingBlocks,
+              {
+                allowOutreachMutation: allowOutreachMutation || isDraftNewlyGenerated,
+                allowSummaryCalloutMutation: !researchReconciled.changed,
+              },
+            );
+          }
+
           prospectPageIds[recId] = targetPageId;
-          updatedCount += 1;
+          if (hasPropertyChanges || allowOutreachMutation || isDraftNewlyGenerated || researchReconciled.changed) {
+            updatedCount += 1;
+          }
           syncedCount += 1;
           return;
         } catch (updateErr) {
@@ -1741,13 +2232,13 @@ export async function syncProjectToNotion(
         }
       }
 
-      const properties = buildProspectPageProperties(workingEntry, matchingDraft);
+      const initialProperties = buildProspectPageProperties(workingEntry, matchingDraft);
       const bodyBlocks = buildProspectPageBodyBlocks(workingEntry, matchingDraft);
 
       const createdPage = await createNotionPage(accessToken, {
         parent: { database_id: databaseId },
         icon: { type: 'emoji', emoji: rowEmoji },
-        properties,
+        properties: initialProperties,
         children: bodyBlocks.slice(0, 80),
       });
 
@@ -1756,6 +2247,17 @@ export async function syncProjectToNotion(
       }
 
       prospectPageIds[recId] = createdPage.id;
+
+      sourcesSynced += Array.isArray(workingEntry.record.sources)
+        ? workingEntry.record.sources.length
+        : 0;
+      if (matchingDraft?.copy) {
+        messagesSynced +=
+          (matchingDraft.copy.email_body ? 2 : 0) +
+          (matchingDraft.copy.linkedin_message ? 2 : 0) +
+          (matchingDraft.copy.follow_up_body ? 1 : 0);
+      }
+
       createdCount += 1;
       syncedCount += 1;
     } catch (err) {
@@ -1774,8 +2276,18 @@ export async function syncProjectToNotion(
     campaignPageUrl,
     databaseId,
     databaseUrl,
+    sourcesDatabaseId: sourcesDatabaseId || undefined,
+    sourcesDatabaseUrl: sourcesDatabaseUrl || undefined,
+    outreachDatabaseId: outreachDatabaseId || undefined,
+    outreachDatabaseUrl: outreachDatabaseUrl || undefined,
     prospectPageIds,
-    syncedCount,
+    sourcePageIds,
+    messagePageIds,
+    syncedCount: Math.max(
+      syncedCount,
+      Object.keys(prospectPageIds).length,
+      storedSync?.syncedCount ?? 0,
+    ),
     lastSyncedAt,
     priorLastSyncedAt,
   };
@@ -1790,8 +2302,14 @@ export async function syncProjectToNotion(
     campaignPageUrl,
     databaseId,
     databaseUrl,
+    sourcesDatabaseId: sourcesDatabaseId || undefined,
+    sourcesDatabaseUrl: sourcesDatabaseUrl || undefined,
+    outreachDatabaseId: outreachDatabaseId || undefined,
+    outreachDatabaseUrl: outreachDatabaseUrl || undefined,
     syncedCount,
     prospectsSynced: syncedCount,
+    sourcesSynced,
+    messagesSynced,
     createdCount,
     updatedCount,
     failedCount: errors.length,
@@ -1799,6 +2317,8 @@ export async function syncProjectToNotion(
     lastSyncedAt,
     priorLastSyncedAt,
     prospectPageIds,
+    sourcePageIds,
+    messagePageIds,
     existingRowsSnapshot,
     reconciledChanges:
       reconciledChanges.pulledCount > 0 ? reconciledChanges : undefined,
@@ -2046,11 +2566,45 @@ export async function pullNotionChangesForProject(
       }
     }
 
-    // 3. Reconcile Review Status & Sent / Contacted status
+    // 3. Reconcile Lead Status, Review Status & Sent / Contacted status
     const isMarcomReviewEditedSinceSync =
       lastSyncedMs > 0 && marcomReviewMs > lastSyncedMs + 2000 && marcomReviewMs > rowEditMs;
 
-    if (!isMarcomReviewEditedSinceSync && (rowSnapshot.reviewStatus || rowSnapshot.outreachStatus)) {
+    if (
+      !isMarcomReviewEditedSinceSync &&
+      (rowSnapshot.leadStatus || rowSnapshot.reviewStatus || rowSnapshot.outreachStatus)
+    ) {
+      if (rowSnapshot.leadStatus) {
+        const mappedLead = mapNotionLeadStatusToMarcom(rowSnapshot.leadStatus);
+        const currentResolved = resolveLeadStatus(workingEntry);
+        const expectedLead = LEAD_STATUS_CONFIG[currentResolved]?.notionName;
+        if (mappedLead && rowSnapshot.leadStatus !== expectedLead && mappedLead !== workingEntry.lead_status) {
+          const { reviewStatus, relationshipStatus } = leadStatusToReviewAndRelationship(mappedLead);
+          const reviewIso = rowEditMs > 0 ? new Date(rowEditMs).toISOString() : nowIso;
+          workingEntry = {
+            ...workingEntry,
+            lead_status: mappedLead,
+            relationship_status: relationshipStatus as any,
+            review: {
+              project_id: options.projectId,
+              record_id: recId,
+              status: reviewStatus,
+              note: workingEntry.review?.note ?? 'Lead status updated in Notion',
+              reviewed_at: reviewIso,
+              reviewed_by: 'notion-sync',
+            },
+          };
+          reconciledChanges.updatedReviews.push({
+            recordId: recId,
+            status: reviewStatus,
+            leadStatus: mappedLead,
+            relationshipStatus: relationshipStatus as any,
+            note: 'Lead status updated in Notion',
+          });
+          reconciledChanges.pulledCount += 1;
+        }
+      }
+
       const expectedProps = buildProspectPageProperties(workingEntry, matchingDraft);
       const expectedNotionReview: string | undefined =
         expectedProps['Review Status']?.select?.name;
@@ -2065,25 +2619,34 @@ export async function pullNotionChangesForProject(
         expectedNotionOutreach !== 'Sent';
 
       if (reviewChangedInNotion || outreachMarkedSentInNotion) {
+        const mappedLeadFromReview = mapNotionLeadStatusToMarcom(rowSnapshot.reviewStatus);
         const mappedReview =
           mapNotionReviewStatusToMarcom(rowSnapshot.reviewStatus) ??
           (outreachMarkedSentInNotion ? 'shortlisted' : null);
-        const nextRelationshipStatus: 'contacted' | null =
-          rowSnapshot.reviewStatus?.trim().toLowerCase() === 'sent / contacted' ||
-          (outreachMarkedSentInNotion && !reviewChangedInNotion)
-            ? 'contacted'
-            : null;
-        const currentRelationshipStatus: 'contacted' | null =
-          workingEntry.relationship_status === 'contacted' ? 'contacted' : null;
+        const nextRelationshipStatus: 'contacted' | 'engaged' | 'qualified' | null =
+          mappedLeadFromReview === 'qualified'
+            ? 'qualified'
+            : mappedLeadFromReview === 'engaged'
+              ? 'engaged'
+              : rowSnapshot.reviewStatus?.trim().toLowerCase() === 'sent / contacted' ||
+                  rowSnapshot.reviewStatus?.trim().toLowerCase() === 'sent' ||
+                  (outreachMarkedSentInNotion && !reviewChangedInNotion)
+                ? 'contacted'
+                : null;
+        const currentRelationshipStatus = workingEntry.relationship_status ?? null;
 
         if (
           mappedReview &&
           (mappedReview !== workingEntry.review?.status ||
             nextRelationshipStatus !== currentRelationshipStatus)
         ) {
+          const nextLeadStatus =
+            mappedLeadFromReview ||
+            (nextRelationshipStatus === 'contacted' ? 'sent' : undefined);
           reconciledChanges.updatedReviews.push({
             recordId: recId,
             status: mappedReview,
+            ...(nextLeadStatus ? { leadStatus: nextLeadStatus } : {}),
             note: workingEntry.review?.note ?? 'Status updated in Notion',
             relationshipStatus: nextRelationshipStatus,
           });

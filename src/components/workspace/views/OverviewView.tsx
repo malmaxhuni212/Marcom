@@ -1,11 +1,25 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { authenticatedFetch, isClientGuestMode } from '@/auth/client';
 import { applyReconciledChangesToGuestStorage } from '@/lib/guest-storage';
 import CampaignConfigurationForm from '@/components/campaign/CampaignConfigurationForm';
 import PersonalisedTemplatesTab from '@/components/personalization/PersonalisedTemplatesTab';
 import type { StructuredBrief } from '@/marcom/schemas/structured-brief';
+import {
+  leadStatusToReviewAndRelationship,
+  resolveLeadStatus,
+} from '@/marcom/research/status';
+import {
+  computeProjectSyncFingerprint,
+  computeProjectSyncSnapshot,
+  getChangedProspectsForSync,
+  getStoredNotionSyncFingerprint,
+  getStoredNotionSyncSnapshot,
+  isProjectCleanAtLastSync,
+  setStoredNotionSyncFingerprint,
+  setStoredNotionSyncSnapshot,
+} from '@/marcom/integrations/notion/client-sync-state';
 import { PageFrame, ProjectGate } from '../AppShell';
 import { useWorkspace } from '../WorkspaceContext';
 import {
@@ -39,54 +53,210 @@ function OverviewBody() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [syncingNotion, setSyncingNotion] = useState(false);
+  const [checkingNotionSync, setCheckingNotionSync] = useState(true);
   const [notionUrl, setNotionUrl] = useState<string | null>(null);
+  const [serverLastSyncedAt, setServerLastSyncedAt] = useState<string | null>(null);
+  const [notionProspectPageIds, setNotionProspectPageIds] = useState<Record<string, string>>({});
   const [notionNotice, setNotionNotice] = useState<{
     tone: 'info' | 'error';
     text: string;
   } | null>(null);
 
+  const pid = bundle?.projectId ?? '';
+  const [storedSyncSnapshot, setStoredSyncSnapshot] = useState(() =>
+    getStoredNotionSyncSnapshot(pid),
+  );
+  const [lastSyncedFingerprint, setLastSyncedFingerprint] = useState<string | null>(() =>
+    getStoredNotionSyncFingerprint(pid),
+  );
+
+  const pendingSyncDelta = useMemo(
+    () =>
+      getChangedProspectsForSync({
+        allProspects: bundle?.research ?? [],
+        drafts: bundle?.drafts ?? [],
+        brief: bundle?.project.structured_brief,
+        configurationUpdatedAt: bundle?.project.configuration_updated_at,
+        storedSnapshot: storedSyncSnapshot,
+        notionProspectPageIds,
+        lastSyncedAt: serverLastSyncedAt,
+        isInitialSync: !notionUrl,
+      }),
+    [
+      bundle?.research,
+      bundle?.drafts,
+      bundle?.project.structured_brief,
+      bundle?.project.configuration_updated_at,
+      storedSyncSnapshot,
+      notionProspectPageIds,
+      serverLastSyncedAt,
+      notionUrl,
+    ],
+  );
+
+  const currentSyncFingerprint = pendingSyncDelta.nextSnapshot.overallFingerprint;
+
+  const hasUnsyncedNotionChanges = useMemo(() => {
+    if (checkingNotionSync) return false;
+    if (!notionUrl) return true;
+    return (
+      pendingSyncDelta.changedProspects.length > 0 ||
+      pendingSyncDelta.briefChanged ||
+      pendingSyncDelta.hasDeletedProspects
+    );
+  }, [checkingNotionSync, notionUrl, pendingSyncDelta]);
+
   useEffect(() => {
-    const pid = bundle?.projectId;
+    setStoredSyncSnapshot(getStoredNotionSyncSnapshot(pid));
+    setLastSyncedFingerprint(getStoredNotionSyncFingerprint(pid));
+    const onFpEvent = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          projectId?: string;
+          fingerprint?: string;
+          snapshot?: ReturnType<typeof getStoredNotionSyncSnapshot>;
+        }>
+      ).detail;
+      if (detail?.projectId === pid) {
+        if (detail.snapshot) setStoredSyncSnapshot(detail.snapshot);
+        if (detail.fingerprint) setLastSyncedFingerprint(detail.fingerprint);
+      }
+    };
+    window.addEventListener('marcom:notion-sync-fp-updated', onFpEvent);
+    return () => window.removeEventListener('marcom:notion-sync-fp-updated', onFpEvent);
+  }, [pid]);
+
+  useEffect(() => {
+    if (
+      !checkingNotionSync &&
+      Boolean(notionUrl) &&
+      !hasUnsyncedNotionChanges &&
+      pid &&
+      (!storedSyncSnapshot ||
+        storedSyncSnapshot.overallFingerprint !== pendingSyncDelta.nextSnapshot.overallFingerprint)
+    ) {
+      setStoredNotionSyncSnapshot(pid, pendingSyncDelta.nextSnapshot);
+      setStoredSyncSnapshot(pendingSyncDelta.nextSnapshot);
+      setLastSyncedFingerprint(pendingSyncDelta.nextSnapshot.overallFingerprint);
+    }
+  }, [
+    checkingNotionSync,
+    notionUrl,
+    hasUnsyncedNotionChanges,
+    pid,
+    storedSyncSnapshot,
+    pendingSyncDelta.nextSnapshot,
+  ]);
+
+  useEffect(() => {
     if (!pid) {
+      setCheckingNotionSync(false);
       setNotionUrl(null);
+      setServerLastSyncedAt(null);
+      setNotionProspectPageIds({});
       setNotionNotice(null);
       return;
     }
     let cancelled = false;
+    setCheckingNotionSync(true);
     setNotionUrl(null);
+    setServerLastSyncedAt(null);
+    setNotionProspectPageIds({});
     setNotionNotice(null);
 
     authenticatedFetch(`/api/projects/${pid}/notion/sync`)
       .then((res) => res.json().catch(() => ({})))
       .then(async (data) => {
         if (cancelled) return;
+        const pageIds =
+          data?.connected &&
+          data?.sync?.prospectPageIds &&
+          typeof data.sync.prospectPageIds === 'object'
+            ? (data.sync.prospectPageIds as Record<string, string>)
+            : {};
+        setNotionProspectPageIds(pageIds);
+
         if (data?.connected && data?.sync?.campaignPageUrl) {
           setNotionUrl(data.sync.campaignPageUrl);
+          setServerLastSyncedAt(data.sync.lastSyncedAt ?? null);
+          const storedSnapshot = getStoredNotionSyncSnapshot(pid);
+          if (
+            !storedSnapshot &&
+            isProjectCleanAtLastSync({
+              lastSyncedAt: data.sync.lastSyncedAt,
+              syncedCount: data.sync.syncedCount,
+              prospectPageIds: pageIds,
+              configurationUpdatedAt: bundle?.project.configuration_updated_at,
+              research: bundle?.research ?? [],
+              drafts: bundle?.drafts ?? [],
+            })
+          ) {
+            const initialSnapshot = computeProjectSyncSnapshot({
+              brief: bundle?.project.structured_brief,
+              configurationUpdatedAt: bundle?.project.configuration_updated_at,
+              research: bundle?.research ?? [],
+              drafts: bundle?.drafts ?? [],
+            });
+            setStoredNotionSyncSnapshot(pid, initialSnapshot);
+            setStoredSyncSnapshot(initialSnapshot);
+            setLastSyncedFingerprint(initialSnapshot.overallFingerprint);
+          }
         } else {
           setNotionUrl(null);
+          setServerLastSyncedAt(null);
         }
         if (typeof data?.pulledCount === 'number' && data.pulledCount > 0) {
           if (data.reconciledChanges && (isGuest || isClientGuestMode())) {
             await applyReconciledChangesToGuestStorage(pid, data.reconciledChanges).catch(() => undefined);
           }
-          void reload().catch(() => undefined);
+          await reload().catch(() => undefined);
         }
       })
       .catch(() => {
         // Ignore background status check errors
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setCheckingNotionSync(false);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [bundle?.projectId, isGuest]);
+  }, [pid, isGuest]);
 
   const handleSyncToNotion = async () => {
-    if (!bundle?.projectId || syncingNotion) return;
+    if (
+      !bundle?.projectId ||
+      checkingNotionSync ||
+      syncingNotion ||
+      (Boolean(notionUrl) && !hasUnsyncedNotionChanges)
+    ) {
+      return;
+    }
     setSyncingNotion(true);
     setNotionNotice(null);
     try {
-      const allProspects = bundle.research ?? [];
+      const allProspects = (bundle.research ?? []).map((p) => {
+        const resolvedStatus = resolveLeadStatus(p);
+        const { reviewStatus, relationshipStatus } = leadStatusToReviewAndRelationship(resolvedStatus);
+        return {
+          ...p,
+          lead_status: resolvedStatus,
+          relationship_status: relationshipStatus ?? p.relationship_status ?? null,
+          review: p.review
+            ? { ...p.review, status: reviewStatus }
+            : {
+                project_id: bundle.projectId,
+                record_id: p.record.record_id,
+                status: reviewStatus,
+                note: null,
+                reviewed_at: new Date().toISOString(),
+                reviewed_by: 'user',
+              },
+        };
+      });
       const allDrafts = bundle.drafts ?? [];
       const shortlistedCount = allProspects.filter(
         (p) => p.review?.status === 'shortlisted' || p.relationship_status === 'contacted',
@@ -106,10 +276,45 @@ function OverviewBody() {
       };
 
       const activeRecordIds = allProspects.map((p) => p.record.record_id);
+      const isInitialSync = !notionUrl;
+      const storedSnapshot = getStoredNotionSyncSnapshot(bundle.projectId);
+      const {
+        changedProspects,
+        briefChanged,
+        hasDeletedProspects,
+        nextSnapshot,
+      } = getChangedProspectsForSync({
+        allProspects,
+        drafts: allDrafts,
+        brief: bundle.project.structured_brief,
+        configurationUpdatedAt: bundle.project.configuration_updated_at,
+        storedSnapshot,
+        notionProspectPageIds,
+        lastSyncedAt: serverLastSyncedAt,
+        isInitialSync,
+      });
+
+      if (!isInitialSync && changedProspects.length === 0 && !briefChanged && !hasDeletedProspects) {
+        setStoredNotionSyncSnapshot(bundle.projectId, nextSnapshot);
+        setStoredSyncSnapshot(nextSnapshot);
+        setLastSyncedFingerprint(nextSnapshot.overallFingerprint);
+        return;
+      }
+
       const BATCH_SIZE = 3;
-      const chunks: (typeof allProspects)[] = [[]];
-      for (let i = 0; i < allProspects.length; i += BATCH_SIZE) {
-        chunks.push(allProspects.slice(i, i + BATCH_SIZE));
+      const prospectsToSync = isInitialSync ? allProspects : changedProspects;
+      const chunks: (typeof allProspects)[] = [];
+      if (isInitialSync) {
+        chunks.push([]);
+        for (let i = 0; i < prospectsToSync.length; i += BATCH_SIZE) {
+          chunks.push(prospectsToSync.slice(i, i + BATCH_SIZE));
+        }
+      } else if (prospectsToSync.length === 0) {
+        chunks.push([]);
+      } else {
+        for (let i = 0; i < prospectsToSync.length; i += BATCH_SIZE) {
+          chunks.push(prospectsToSync.slice(i, i + BATCH_SIZE));
+        }
       }
 
       let totalSynced = 0;
@@ -117,10 +322,10 @@ function OverviewBody() {
       let totalUpdated = 0;
       let totalFailed = 0;
       let totalPulledFromNotion = 0;
-      let wasResync = false;
+      let wasResync = !isInitialSync;
       const allErrors: string[] = [];
       let resolvedUrl: string | null = null;
-      let mergedPageIds: Record<string, string> = {};
+      let mergedPageIds: Record<string, string> = { ...notionProspectPageIds };
       let existingRowsSnapshot: unknown[] | undefined = undefined;
       let activeSyncRecord: Record<string, unknown> | undefined = undefined;
       let activeBrief = bundle.project.structured_brief;
@@ -128,10 +333,12 @@ function OverviewBody() {
 
       for (let idx = 0; idx < chunks.length; idx += 1) {
         const chunk = chunks[idx]!;
-        if (idx > 0 && allProspects.length > 0) {
+        if (chunk.length > 0 && prospectsToSync.length > 0) {
           setNotionNotice({
             tone: 'info',
-            text: `Syncing prospects to Notion (${Math.min(totalSynced + chunk.length, allProspects.length)}/${allProspects.length})…`,
+            text: isInitialSync
+              ? `Syncing prospects to Notion (${Math.min(totalSynced + chunk.length, prospectsToSync.length)}/${prospectsToSync.length})…`
+              : `Updating ${prospectsToSync.length} changed ${prospectsToSync.length === 1 ? 'lead' : 'leads'} in Notion (${Math.min(totalSynced + chunk.length, prospectsToSync.length)}/${prospectsToSync.length})…`,
           });
         }
 
@@ -140,7 +347,7 @@ function OverviewBody() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             batchMode: true,
-            skipHubUpdate: idx > 0,
+            skipHubUpdate: idx > 0 || (!isInitialSync && !briefChanged && idx > 0),
             statsOverride,
             ...(idx === 0 ? { activeRecordIds } : {}),
             ...(activeSyncRecord ? { existingSync: activeSyncRecord } : {}),
@@ -195,6 +402,7 @@ function OverviewBody() {
 
         if (data.prospectPageIds && typeof data.prospectPageIds === 'object') {
           mergedPageIds = { ...mergedPageIds, ...data.prospectPageIds };
+          setNotionProspectPageIds(mergedPageIds);
         }
 
         if (Array.isArray(data.existingRowsSnapshot) && data.existingRowsSnapshot.length > 0) {
@@ -265,16 +473,32 @@ function OverviewBody() {
           tone: 'error',
           text: `Synced ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} to Notion, with ${totalFailed} ${totalFailed === 1 ? 'warning' : 'warnings'}: ${allErrors[0] || 'Check Notion page permissions.'}`,
         });
-      } else if (wasResync) {
-        setNotionNotice({
-          tone: 'info',
-          text: `Updated Notion Campaign Hub — ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} synced (${totalCreated} added, ${totalUpdated} updated${pulledSuffix}).`,
-        });
       } else {
-        setNotionNotice({
-          tone: 'info',
-          text: `Synced Campaign Hub and ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} to Notion!`,
+        const syncedSnapshot = computeProjectSyncSnapshot({
+          brief: activeBrief,
+          configurationUpdatedAt: activeConfigUpdatedAt,
+          research: bundle.research ?? [],
+          drafts: bundle.drafts ?? [],
         });
+        setStoredNotionSyncSnapshot(bundle.projectId, syncedSnapshot);
+        setStoredSyncSnapshot(syncedSnapshot);
+        setLastSyncedFingerprint(syncedSnapshot.overallFingerprint);
+        setServerLastSyncedAt(new Date().toISOString());
+
+        if (wasResync) {
+          setNotionNotice({
+            tone: 'info',
+            text:
+              totalSynced > 0
+                ? `Updated ${totalSynced} changed ${totalSynced === 1 ? 'lead' : 'leads'} in Notion (${totalCreated} added, ${totalUpdated} updated${pulledSuffix}).`
+                : `Updated Notion Campaign Hub${pulledSuffix}.`,
+          });
+        } else {
+          setNotionNotice({
+            tone: 'info',
+            text: `Synced Campaign Hub and ${totalSynced} ${totalSynced === 1 ? 'prospect' : 'prospects'} to Notion!`,
+          });
+        }
       }
     } catch (err) {
       setNotionNotice({
@@ -418,24 +642,26 @@ function OverviewBody() {
           <button
             type="button"
             onClick={handleSyncToNotion}
-            disabled={syncingNotion}
-            className={`${btnSecondary} h-11 px-[18px] inline-flex items-center gap-2`}
+            disabled={
+              checkingNotionSync ||
+              syncingNotion ||
+              (Boolean(notionUrl) && !hasUnsyncedNotionChanges)
+            }
+            className={`${btnSecondary} h-11 px-[18px] inline-flex items-center gap-2 disabled:cursor-not-allowed disabled:opacity-45`}
             title={
-              notionUrl
-                ? 'Push latest prospects, reviews, and outreach drafts to Notion'
-                : 'Export this campaign brief, prospects, and outreach drafts to Notion'
+              Boolean(notionUrl) && !hasUnsyncedNotionChanges
+                ? 'All changes are already synced to Notion'
+                : notionUrl
+                  ? 'Push latest lead statuses, prospects, and outreach templates to Notion'
+                  : 'Export this campaign brief, prospects, and outreach drafts to Notion'
             }
           >
             {syncingNotion ? (
               <Spinner size={16} />
             ) : (
-              <Icon name={notionUrl ? 'refresh' : 'plug'} size={16} />
+              <Icon name="plug" size={16} />
             )}
-            {syncingNotion
-              ? 'Syncing to Notion…'
-              : notionUrl
-                ? 'Re-sync Notion'
-                : 'Sync to Notion'}
+            {syncingNotion ? 'Syncing to Notion…' : 'Sync to Notion'}
           </button>
           <button
             type="button"

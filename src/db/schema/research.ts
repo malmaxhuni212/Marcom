@@ -155,6 +155,7 @@ export const campaignProspects = pgTable(
     sourceMethod: varchar('source_method', { length: 24 }).notNull(),
     researchStatus: varchar('research_status', { length: 32 }).notNull(),
     engagementStatus: varchar('engagement_status', { length: 32 }).notNull().default('not_started'),
+    leadStatus: varchar('lead_status', { length: 32 }).notNull().default('to_review'),
     fitSummary: text('fit_summary'),
     customFields: jsonb('custom_fields').$type<JsonObject>().notNull().default(sql`'{}'::jsonb`),
     reviewNotes: text('review_notes'),
@@ -169,6 +170,7 @@ export const campaignProspects = pgTable(
     uniqueIndex('campaign_prospects_workspace_id_unique').on(table.workspaceId, table.id),
     index('campaign_prospects_campaign_research_updated_idx').on(table.campaignId, table.researchStatus, table.updatedAt),
     index('campaign_prospects_campaign_engagement_updated_idx').on(table.campaignId, table.engagementStatus, table.updatedAt),
+    index('campaign_prospects_campaign_lead_status_updated_idx').on(table.campaignId, table.leadStatus, table.updatedAt),
     index('campaign_prospects_owner_research_idx').on(table.ownerMembershipId, table.researchStatus),
     foreignKey({
       name: 'campaign_prospects_campaign_fk',
@@ -203,6 +205,10 @@ export const campaignProspects = pgTable(
     check(
       'campaign_prospects_engagement_status_check',
       sql`${table.engagementStatus} in ('not_started', 'drafting', 'draft_ready', 'approved', 'sent', 'followup_due', 'responded', 'closed', 'suppressed')`,
+    ),
+    check(
+      'campaign_prospects_lead_status_check',
+      sql`${table.leadStatus} in ('to_review', 'personalized', 'sent', 'engaged', 'qualified', 'more_research', 'rejected')`,
     ),
     check(
       'campaign_prospects_rejection_reason_check',

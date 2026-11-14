@@ -1,0 +1,3 @@
+ALTER TABLE "campaign_prospects" ADD COLUMN "lead_status" varchar(32) DEFAULT 'to_review' NOT NULL;--> statement-breakpoint
+CREATE INDEX "campaign_prospects_campaign_lead_status_updated_idx" ON "campaign_prospects" USING btree ("campaign_id","lead_status","updated_at");--> statement-breakpoint
+ALTER TABLE "campaign_prospects" ADD CONSTRAINT "campaign_prospects_lead_status_check" CHECK ("campaign_prospects"."lead_status" in ('to_review', 'personalized', 'sent', 'engaged', 'qualified', 'more_research', 'rejected'));

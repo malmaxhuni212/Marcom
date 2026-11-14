@@ -9,6 +9,7 @@ import type { SearchProvider } from '@/marcom/search/provider';
 import { authorizeApiRequest } from '@/auth/access';
 import { completeResearchRun, deleteResearch, deleteMultipleResearch, deleteBatchResearch, deleteProjectResearch, findDuplicate, getNextBatchInfo, listResearch, saveResearch, startResearchRun, updateResearchReview } from '@/db/repositories/research-repository';
 import { ReviewStatusSchema, type ProspectSeed, type ResearchEntry } from '@/marcom/schemas/research-record';
+import { LeadStatusSchema } from '@/marcom/research/status';
 import { evidenceCoverage, reviewStatus, summarizeResearch } from '@/marcom/research/review';
 
 import { isDatabaseConfigured } from '@/db/env';
@@ -32,7 +33,8 @@ const ReviewDecisionSchema = z.strictObject({
   record_id: z.string().trim().min(1).max(200),
   status: ReviewStatusSchema,
   note: z.string().trim().max(1_000).nullable().optional(),
-  relationship_status: z.enum(['contacted', 'sent', 'none']).nullable().optional(),
+  relationship_status: z.enum(['contacted', 'sent', 'engaged', 'qualified', 'none']).nullable().optional(),
+  lead_status: LeadStatusSchema.nullable().optional(),
 });
 
 function searchableText(entry: ResearchEntry): string {
@@ -287,6 +289,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
         parsed.data.status,
         finalNote,
         parsed.data.relationship_status,
+        parsed.data.lead_status,
       );
       if (access.allowFileFallback) {
         try {
@@ -296,6 +299,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
             parsed.data.status,
             finalNote,
             parsed.data.relationship_status,
+            parsed.data.lead_status,
           );
           if (!updated && fileUpdated) {
             updated = fileUpdated;
@@ -313,6 +317,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
         parsed.data.status,
         finalNote,
         parsed.data.relationship_status,
+        parsed.data.lead_status,
       );
     }
   } else if (access.allowFileFallback) {
@@ -322,6 +327,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
       parsed.data.status,
       finalNote,
       parsed.data.relationship_status,
+      parsed.data.lead_status,
     );
   } else {
     throw new Error('The authoritative database is unavailable.');

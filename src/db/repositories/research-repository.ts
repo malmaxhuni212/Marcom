@@ -19,6 +19,7 @@ import {
 } from '../schema';
 import { canonicalUrl, normalizeName } from '@/marcom/agents/research/qa';
 import type { ResearchEntry, ReviewStatus } from '@/marcom/schemas/research-record';
+import { resolveLeadStatus, type LeadStatus } from '@/marcom/research/status';
 import { ResearchJobPayloadSchema } from '@/marcom/research/job-contract';
 import { RESEARCH_JOB_MAX_ATTEMPTS } from '@/marcom/research/job-policy';
 
@@ -185,20 +186,51 @@ export async function listResearch(
   database: MarcomDatabase = getDatabase(),
 ): Promise<ResearchEntry[]> {
   if (!UUID_REGEX.test(campaignId)) return [];
-  const rows = await database
-    .selectDistinctOn([campaignProspects.id], {
-      metadata: researchResults.metadata,
-      researchStatus: campaignProspects.researchStatus,
-      engagementStatus: campaignProspects.engagementStatus,
-      reviewNotes: campaignProspects.reviewNotes,
-      reviewedAt: campaignProspects.updatedAt,
-    })
-    .from(researchResults)
-    .innerJoin(researchRuns, eq(researchRuns.id, researchResults.researchRunId))
-    .innerJoin(jobs, eq(jobs.id, researchRuns.jobId))
-    .innerJoin(campaignProspects, eq(campaignProspects.id, researchResults.campaignProspectId))
-    .where(and(eq(researchRuns.campaignId, campaignId), eq(jobs.workspaceId, actor.workspaceId)))
-    .orderBy(campaignProspects.id, desc(researchResults.createdAt));
+  let rows: Array<{
+    metadata: Record<string, unknown>;
+    researchStatus: any;
+    engagementStatus: any;
+    leadStatus?: string | null;
+    reviewNotes: string | null;
+    reviewedAt: Date;
+  }>;
+
+  try {
+    rows = await database
+      .selectDistinctOn([campaignProspects.id], {
+        metadata: researchResults.metadata,
+        researchStatus: campaignProspects.researchStatus,
+        engagementStatus: campaignProspects.engagementStatus,
+        leadStatus: campaignProspects.leadStatus,
+        reviewNotes: campaignProspects.reviewNotes,
+        reviewedAt: campaignProspects.updatedAt,
+      })
+      .from(researchResults)
+      .innerJoin(researchRuns, eq(researchRuns.id, researchResults.researchRunId))
+      .innerJoin(jobs, eq(jobs.id, researchRuns.jobId))
+      .innerJoin(campaignProspects, eq(campaignProspects.id, researchResults.campaignProspectId))
+      .where(and(eq(researchRuns.campaignId, campaignId), eq(jobs.workspaceId, actor.workspaceId)))
+      .orderBy(campaignProspects.id, desc(researchResults.createdAt));
+  } catch (err: any) {
+    if (err && (err.code === '42703' || String(err.message).includes('lead_status'))) {
+      rows = await database
+        .selectDistinctOn([campaignProspects.id], {
+          metadata: researchResults.metadata,
+          researchStatus: campaignProspects.researchStatus,
+          engagementStatus: campaignProspects.engagementStatus,
+          reviewNotes: campaignProspects.reviewNotes,
+          reviewedAt: campaignProspects.updatedAt,
+        })
+        .from(researchResults)
+        .innerJoin(researchRuns, eq(researchRuns.id, researchResults.researchRunId))
+        .innerJoin(jobs, eq(jobs.id, researchRuns.jobId))
+        .innerJoin(campaignProspects, eq(campaignProspects.id, researchResults.campaignProspectId))
+        .where(and(eq(researchRuns.campaignId, campaignId), eq(jobs.workspaceId, actor.workspaceId)))
+        .orderBy(campaignProspects.id, desc(researchResults.createdAt));
+    } else {
+      throw err;
+    }
+  }
 
   return rows.flatMap((row) => {
     const entry = readEntry(row.metadata);
@@ -207,9 +239,11 @@ export async function listResearch(
       row.engagementStatus === 'sent'
         ? 'contacted'
         : entry.relationship_status ?? null;
+    const resolvedLeadStatus = (row.leadStatus || entry.lead_status || resolveLeadStatus({ ...entry, relationship_status: resolvedRelationshipStatus })) as LeadStatus;
     return [{
       ...entry,
       relationship_status: resolvedRelationshipStatus,
+      lead_status: resolvedLeadStatus,
       review: {
         project_id: campaignId,
         record_id: entry.record.record_id,
@@ -530,6 +564,7 @@ export async function saveResearch(
         sourceMethod: 'provider',
         researchStatus: status,
         engagementStatus: 'not_started',
+        leadStatus: resolveLeadStatus(entry),
         fitSummary: entry.record.reason_for_relevance ?? entry.record.summary,
         customFields: {
           schemaVersion: 1,
@@ -872,6 +907,7 @@ export async function updateResearchReview(
   status: ReviewStatus,
   note: string | null,
   relationshipStatus?: string | null,
+  leadStatus?: LeadStatus | null,
   database: MarcomDatabase = getDatabase(),
 ): Promise<ResearchEntry | null> {
   if (!UUID_REGEX.test(campaignId)) return null;
@@ -900,13 +936,23 @@ export async function updateResearchReview(
       relationshipStatus !== undefined
         ? relationshipStatus === 'contacted' || relationshipStatus === 'sent'
           ? 'contacted'
-          : null
+          : relationshipStatus === 'engaged' || relationshipStatus === 'qualified'
+            ? relationshipStatus
+            : null
         : status !== 'shortlisted'
           ? null
           : entry.relationship_status ?? null;
+    const nextLeadStatus: LeadStatus =
+      leadStatus ??
+      resolveLeadStatus({
+        ...entry,
+        relationship_status: nextRelationshipStatus,
+        review,
+      });
     const updatedEntry: ResearchEntry = {
       ...entry,
       relationship_status: nextRelationshipStatus,
+      lead_status: nextLeadStatus,
       review,
     };
     await transaction.update(campaignProspects).set({
@@ -914,9 +960,12 @@ export async function updateResearchReview(
       engagementStatus:
         nextRelationshipStatus === 'contacted'
           ? 'sent'
-          : row.campaignProspect.engagementStatus === 'sent'
-            ? 'not_started'
-            : row.campaignProspect.engagementStatus,
+          : nextRelationshipStatus === 'engaged' || nextRelationshipStatus === 'qualified'
+            ? 'responded'
+            : row.campaignProspect.engagementStatus === 'sent'
+              ? 'not_started'
+              : row.campaignProspect.engagementStatus,
+      leadStatus: nextLeadStatus,
       reviewNotes: review.note,
       rejectionReason: status === 'rejected' ? review.note : null,
       shortlistedAt: status === 'shortlisted' ? now : null,
@@ -938,6 +987,7 @@ export async function updateResearchReview(
         previousStatus: row.campaignProspect.researchStatus,
         status,
         relationshipStatus: nextRelationshipStatus,
+        leadStatus: nextLeadStatus,
       },
     });
     return updatedEntry;
@@ -990,12 +1040,15 @@ export async function updateResearchEntryFromSync(
     await transaction
       .update(campaignProspects)
       .set({
+        leadStatus: resolveLeadStatus(updatedEntry),
         engagementStatus:
           updatedEntry.relationship_status === 'contacted'
             ? 'sent'
-            : row.campaignProspect.engagementStatus === 'sent'
-              ? 'not_started'
-              : row.campaignProspect.engagementStatus,
+            : updatedEntry.relationship_status === 'engaged' || updatedEntry.relationship_status === 'qualified'
+              ? 'responded'
+              : row.campaignProspect.engagementStatus === 'sent'
+                ? 'not_started'
+                : row.campaignProspect.engagementStatus,
         fitSummary:
           updatedEntry.record.reason_for_relevance ?? updatedEntry.record.summary,
         customFields: {

@@ -5,14 +5,26 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildCampaignBriefBlocks,
+  buildOutreachMessagePageBodyBlocks,
+  buildOutreachMessagePageProperties,
+  buildOutreachMessagesDatabaseSchema,
   buildProspectPageBodyBlocks,
   buildProspectPageProperties,
   buildProspectsDatabaseSchema,
+  buildSourcePageBodyBlocks,
+  buildSourcePageProperties,
+  buildSourcesDatabaseSchema,
   normalizeEmail,
   normalizeHttpUrl,
   sanitizeSelectOption,
   splitTextChunks,
 } from './builder';
+import {
+  ALL_LEAD_STATUSES,
+  LEAD_STATUS_CONFIG,
+  mapNotionLeadStatusToMarcom,
+  resolveLeadStatus,
+} from '@/marcom/research/status';
 import {
   buildNotionAuthUrl,
   createNotionOAuthState,
@@ -36,6 +48,11 @@ import {
   syncConnectedProjectRecordsToNotion,
   syncProjectToNotion,
 } from './sync';
+import {
+  computeProjectSyncFingerprint,
+  computeProjectSyncSnapshot,
+  getChangedProspectsForSync,
+} from './client-sync-state';
 import type { StructuredBrief } from '@/marcom/schemas/structured-brief';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import type { PersonalizationEntry } from '@/marcom/schemas/personalization';
@@ -417,14 +434,30 @@ test('buildCampaignBriefBlocks structures objectives, pipeline stats, metrics an
 });
 
 test('buildProspectsDatabaseSchema contains all required review, verification, and outreach columns', () => {
-  const schema = buildProspectsDatabaseSchema('parent-page-123');
+  const schema = buildProspectsDatabaseSchema('parent-page-123', {
+    sourcesDatabaseId: 'src-db-123',
+    outreachDatabaseId: 'msg-db-123',
+  });
   assert.equal(schema.parent.page_id, 'parent-page-123');
   assert.ok(schema.properties.Prospect);
   assert.ok(schema.properties['Qualification Rating']);
   assert.ok(schema.properties['Fit Score']);
   assert.ok(schema.properties.Verification);
   assert.ok(schema.properties['Review Status']);
+  assert.ok(schema.properties['Lead Status']);
+  const leadStatusOptions = schema.properties['Lead Status'].select.options.map((o: { name: string }) => o.name);
+  assert.deepEqual(leadStatusOptions, [
+    'To Review',
+    'Personalized',
+    'Sent',
+    'Engaged',
+    'Qualified',
+    'More Research',
+    'Rejected',
+  ]);
   assert.ok(schema.properties['Outreach Status']);
+  assert.ok(schema.properties['Research Sources']);
+  assert.ok(schema.properties['Outreach Messages']);
   assert.ok(schema.properties['Target Segment']);
   assert.ok(schema.properties['Best Channel']);
   assert.ok(schema.properties.Email.email !== undefined);
@@ -434,7 +467,134 @@ test('buildProspectsDatabaseSchema contains all required review, verification, a
   assert.ok(schema.properties['Top Subject Line']);
   assert.ok(schema.properties['Primary Email Draft']);
   assert.ok(schema.properties['LinkedIn / DM Draft']);
+  assert.ok(schema.properties['WhatsApp Draft']);
+  assert.ok(schema.properties['Website Form Draft']);
+  assert.ok(schema.properties['Follow-Up Email Draft']);
+  assert.ok(schema.properties['Research Source Links']);
   assert.ok(schema.properties['Record ID']);
+});
+
+test('Sources database schema and page properties create clickable URLs, type, evidence and lead relation', () => {
+  const schema = buildSourcesDatabaseSchema('parent-page-123', 'leads-db-456');
+  assert.equal(schema.parent.page_id, 'parent-page-123');
+  assert.ok(schema.properties.Source);
+  assert.ok(schema.properties.URL.url !== undefined);
+  assert.ok(schema.properties['Source Type']);
+  assert.ok(schema.properties.Lead.relation.database_id === 'leads-db-456');
+
+  const sourceProps = buildSourcePageProperties(
+    {
+      id: 'src-1',
+      title: 'Official Poetry Collection Page',
+      url: 'https://kerryryan.co.uk/collection',
+      source_type: 'author_website',
+    },
+    {
+      recordId: 'rec-test-1',
+      name: 'Dr Kerry Ryan',
+    },
+    'prospect-page-999',
+    'Published flagship volume in 2024',
+  );
+
+  assert.equal(sourceProps.Source.title[0].text.content, 'Official Poetry Collection Page');
+  assert.equal(sourceProps.URL.url, 'https://kerryryan.co.uk/collection');
+  assert.equal(sourceProps['Source Type'].select.name, 'author_website');
+  assert.deepEqual(sourceProps.Lead.relation, [{ id: 'prospect-page-999' }]);
+
+  const sourceBlocks = buildSourcePageBodyBlocks(
+    {
+      id: 'src-1',
+      title: 'Official Poetry Collection Page',
+      url: 'https://kerryryan.co.uk/collection',
+      source_type: 'author_website',
+    },
+    { name: 'Dr Kerry Ryan' },
+    [
+      {
+        claim: 'Winner of the 2024 Prize',
+        quote: 'Awarded first place',
+        confidence: 'high',
+      },
+    ],
+  );
+  assert.ok(sourceBlocks.length >= 2);
+  const calloutBlock = sourceBlocks.find((b) => b.type === 'callout');
+  assert.ok(calloutBlock);
+  assert.ok(calloutBlock.callout.rich_text[0].text.content.includes('Dr Kerry Ryan'));
+});
+
+test('Outreach Messages database schema and page properties support multi-platform copy, subjects and versions', () => {
+  const schema = buildOutreachMessagesDatabaseSchema('parent-page-123', 'leads-db-456');
+  assert.equal(schema.parent.page_id, 'parent-page-123');
+  assert.ok(schema.properties.Message);
+  assert.ok(schema.properties.Platform);
+  assert.ok(schema.properties['Subject Line']);
+  assert.ok(schema.properties['Full Content']);
+  assert.ok(schema.properties.Lead.relation.database_id === 'leads-db-456');
+  assert.ok(schema.properties['Message Status']);
+  assert.ok(schema.properties['Sent Date']);
+
+  const emailProps = buildOutreachMessagePageProperties(
+    {
+      messageKey: 'rec-test-1:email',
+      recordId: 'rec-test-1',
+      prospectName: 'Dr Kerry Ryan',
+      platform: 'Email',
+      subject: 'Maya Poetry Awards',
+      content: 'Dear Dr Ryan, congratulations...',
+      status: 'Draft Ready',
+      sentAt: '2026-11-13T10:00:00Z',
+    },
+    'prospect-page-999',
+  );
+
+  assert.ok(emailProps.Message.title[0].text.content.includes('Email'));
+  assert.equal(emailProps.Platform.select.name, 'Email');
+  assert.equal(emailProps['Subject Line'].rich_text[0].text.content, 'Maya Poetry Awards');
+  assert.deepEqual(emailProps.Lead.relation, [{ id: 'prospect-page-999' }]);
+  assert.equal(emailProps['Sent Date'].date.start, '2026-11-13T10:00:00.000Z');
+
+  const linkedInProps = buildOutreachMessagePageProperties(
+    {
+      messageKey: 'rec-test-1:linkedin',
+      recordId: 'rec-test-1',
+      prospectName: 'Dr Kerry Ryan',
+      platform: 'LinkedIn',
+      subject: null,
+      content: 'Hi Kerry, admired your work...',
+      status: 'Draft Ready',
+    },
+    'prospect-page-999',
+  );
+  assert.equal(linkedInProps.Platform.select.name, 'LinkedIn');
+  assert.equal(linkedInProps['Subject Line'], undefined);
+
+  const msgBlocks = buildOutreachMessagePageBodyBlocks({
+    messageKey: 'rec-test-1:email',
+    recordId: 'rec-test-1',
+    prospectName: 'Dr Kerry Ryan',
+    platform: 'Email',
+    subject: 'Maya Poetry Awards',
+    content: 'Dear Dr Ryan, congratulations on your recent collection...',
+    status: 'Draft Ready',
+    version: 1,
+  });
+  assert.ok(msgBlocks.length >= 2);
+  const calloutBlock = msgBlocks.find((b) => b.type === 'callout');
+  assert.ok(calloutBlock);
+  assert.ok(calloutBlock.callout.rich_text[0].text.content.includes('Dr Kerry Ryan'));
+});
+
+test('Lead Status helper maps accurately and distinguishes Outreach Status', () => {
+  for (const status of ALL_LEAD_STATUSES) {
+    const cfg = LEAD_STATUS_CONFIG[status];
+    assert.ok(cfg.label);
+    assert.ok(cfg.notionName);
+    assert.equal(mapNotionLeadStatusToMarcom(cfg.notionName), status);
+  }
+  assert.equal(mapNotionLeadStatusToMarcom('Draft Ready'), null);
+  assert.equal(mapNotionLeadStatusToMarcom('Pending Generation'), null);
 });
 
 test('buildProspectPageProperties formats Notion API 2022-06-28 typed objects (never bare strings)', () => {
@@ -467,6 +627,14 @@ test('buildProspectPageProperties formats Notion API 2022-06-28 typed objects (n
   );
   assert.ok(props['Primary Email Draft'].rich_text[0].text.content.includes('Dear Dr. Ryan'));
   assert.ok(props['LinkedIn / DM Draft'].rich_text[0].text.content.includes('Hi Kerry'));
+  assert.ok(props['WhatsApp Draft'].rich_text[0].text.content.includes('Hi Kerry'));
+  assert.ok(props['Website Form Draft'].rich_text[0].text.content.includes('Dear Dr. Ryan'));
+  assert.ok(props['Follow-Up Email Draft'].rich_text[0].text.content.includes('following up'));
+  assert.ok(props['Research Source Links'].rich_text.length >= 1);
+  assert.equal(
+    props['Research Source Links'].rich_text[0].text.link.url,
+    'https://kerryryan.co.uk/about',
+  );
 });
 
 test('buildProspectPageBodyBlocks places personalized outreach at the top and splits long copy', () => {
@@ -663,11 +831,71 @@ test('syncProjectToNotion creates hub + rows on initial sync and upserts without
     assert.equal(secondResult.updatedCount, 1);
     assert.equal(secondResult.createdCount, 1);
 
-    // Ensure only ONE database was ever created across both syncs
+    // Ensure ONLY 1 single database was created on the Campaign Hub page (not multiple databases)
+    // and no duplicate databases were created on re-sync
     const dbCreateCalls = calls.filter(
       (c) => c.url.endsWith('/databases') && c.method === 'POST',
     );
     assert.equal(dbCreateCalls.length, 1);
+
+    // Changing a lead's status in MARCOM to Engaged or Sent updates the Notion row on sync
+    calls.length = 0;
+    const engagedLead: ResearchEntry = {
+      ...p1,
+      lead_status: 'engaged',
+      relationship_status: 'engaged',
+    };
+    const engagedSync = await syncProjectToNotion(
+      {
+        projectId: 'proj-sync-test',
+        brief,
+        prospects: [engagedLead],
+        drafts: { 'rec-test-1': draft1 },
+        notionWorkspaceId: 'ws-1',
+      },
+      'ntn_test_token',
+    );
+    assert.equal(engagedSync.success, true);
+    const engagedPatch = calls.find(
+      (c) => c.method === 'PATCH' && c.url.includes('/pages/prospect-page-2'),
+    );
+    assert.ok(engagedPatch);
+    assert.equal(engagedPatch.body.properties['Lead Status'].select.name, 'Engaged');
+    assert.equal(engagedPatch.body.properties['Review Status'].select.name, 'Engaged');
+
+    // Sync fingerprint detects status and draft changes for gating the Sync to Notion button
+    const fp1 = computeProjectSyncFingerprint({
+      brief,
+      research: [p1],
+      drafts: [draft1],
+    });
+    const fp2 = computeProjectSyncFingerprint({
+      brief,
+      research: [engagedLead],
+      drafts: [draft1],
+    });
+    assert.notEqual(fp1, fp2);
+
+    // Delta sync selection: when only 1 lead changes out of [p1, p2], only the changed lead is returned
+    const snapBefore = computeProjectSyncSnapshot({
+      brief,
+      research: [p1, p2],
+      drafts: [draft1],
+    });
+    const delta = getChangedProspectsForSync({
+      allProspects: [engagedLead, p2],
+      drafts: [draft1],
+      brief,
+      storedSnapshot: snapBefore,
+      notionProspectPageIds: {
+        'rec-test-1': 'prospect-page-2',
+        'rec-test-2': 'prospect-page-3',
+      },
+      isInitialSync: false,
+    });
+    assert.equal(delta.changedProspects.length, 1);
+    assert.equal(delta.changedProspects[0]?.record.record_id, 'rec-test-1');
+    assert.equal(delta.briefChanged, false);
 
     // 3. Targeted live sync: skips unsynced projects, updates already-synced projects immediately
     await saveNotionConnection({

@@ -16,6 +16,7 @@ export function getNextBatchInfo(projectId: string): { batch_id: string; batch_n
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ResearchEntry, ReviewStatus } from '../schemas/research-record';
+import { resolveLeadStatus, type LeadStatus } from '../research/status';
 import type { ProspectMemory } from './types';
 import { canonicalUrl, normalizeName } from '../agents/research/qa';
 
@@ -120,6 +121,7 @@ export function updateResearchReview(
   status: ReviewStatus,
   note: string | null,
   relationshipStatus?: string | null,
+  leadStatus?: LeadStatus | null,
 ): ResearchEntry | null {
   const entries = listResearch(projectId);
   const index = entries.findIndex((entry) => entry.record.record_id === recordId);
@@ -129,14 +131,32 @@ export function updateResearchReview(
     relationshipStatus !== undefined
       ? relationshipStatus === 'contacted' || relationshipStatus === 'sent'
         ? 'contacted'
-        : null
+        : relationshipStatus === 'engaged' || relationshipStatus === 'qualified'
+          ? relationshipStatus
+          : null
       : status !== 'shortlisted'
         ? null
         : current.relationship_status ?? null;
+  const review = {
+    project_id: projectId,
+    record_id: recordId,
+    status,
+    note: note?.trim() || null,
+    reviewed_at: new Date().toISOString(),
+    reviewed_by: 'user',
+  };
+  const nextLeadStatus: LeadStatus =
+    leadStatus ??
+    resolveLeadStatus({
+      ...current,
+      relationship_status: nextRelationshipStatus,
+      review,
+    });
   const updated: ResearchEntry = {
     ...current,
     relationship_status: nextRelationshipStatus,
-    review: { project_id: projectId, record_id: recordId, status, note: note?.trim() || null, reviewed_at: new Date().toISOString(), reviewed_by: 'user' },
+    lead_status: nextLeadStatus,
+    review,
   };
   entries[index] = updated;
   writeResearch(projectId, entries);

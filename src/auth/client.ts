@@ -263,6 +263,12 @@ async function handleGuestLocalApi(
             ? body.relationship_status
             : null
           : undefined;
+      const leadStatus =
+        typeof body.lead_status === 'string'
+          ? (body.lead_status as any)
+          : typeof body.leadStatus === 'string'
+            ? (body.leadStatus as any)
+            : undefined;
       if (!recordId || !status) {
         return jsonResponse({ error: 'The review decision is invalid.' }, 400);
       }
@@ -272,6 +278,7 @@ async function handleGuestLocalApi(
         status,
         note,
         relationshipStatus,
+        leadStatus,
       );
       return updated
         ? jsonResponse({ success: true, entry: updated })

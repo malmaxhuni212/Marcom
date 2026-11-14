@@ -21,6 +21,7 @@ import {
   type PersonalizationStatus,
 } from '@/marcom/schemas/personalization';
 import type { ResearchEntry, ReviewStatus } from '@/marcom/schemas/research-record';
+import { resolveLeadStatus, type LeadStatus } from '@/marcom/research/status';
 import { StructuredBriefSchema, type StructuredBrief } from '@/marcom/schemas/structured-brief';
 import type { Project } from '@/types';
 import { z } from 'zod';
@@ -567,6 +568,7 @@ export async function updateGuestResearchReview(
   status: ReviewStatus,
   note: string | null,
   relationshipStatus?: string | null,
+  leadStatus?: LeadStatus | null,
 ): Promise<ResearchEntry | null> {
   const campaign = await getStoredGuestCampaign(projectId);
   if (!campaign) return null;
@@ -579,21 +581,32 @@ export async function updateGuestResearchReview(
       relationshipStatus !== undefined
         ? relationshipStatus === 'contacted' || relationshipStatus === 'sent'
           ? 'contacted'
-          : null
+          : relationshipStatus === 'engaged' || relationshipStatus === 'qualified'
+            ? relationshipStatus
+            : null
         : status !== 'shortlisted'
           ? null
           : entry.relationship_status ?? null;
+    const review = {
+      project_id: projectId,
+      record_id: recordId,
+      status,
+      note,
+      reviewed_at: now,
+      reviewed_by: 'guest',
+    };
+    const nextLeadStatus: LeadStatus =
+      leadStatus ??
+      resolveLeadStatus({
+        ...entry,
+        relationship_status: nextRelationshipStatus,
+        review,
+      });
     updated = {
       ...entry,
       relationship_status: nextRelationshipStatus,
-      review: {
-        project_id: projectId,
-        record_id: recordId,
-        status,
-        note,
-        reviewed_at: now,
-        reviewed_by: 'guest',
-      },
+      lead_status: nextLeadStatus,
+      review,
     };
     return updated;
   });
@@ -1138,8 +1151,9 @@ export async function applyReconciledChangesToGuestStorage(
     updatedReviews?: Array<{
       recordId: string;
       status: ReviewStatus;
+      leadStatus?: LeadStatus | null;
       note: string | null;
-      relationshipStatus?: 'contacted' | null;
+      relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | null;
     }>;
   },
 ): Promise<void> {
@@ -1177,18 +1191,28 @@ export async function applyReconciledChangesToGuestStorage(
     nextResearch = nextResearch.map((e) => {
       const rev = revMap.get(e.record.record_id);
       if (!rev) return e;
+      const nextRel =
+        rev.relationshipStatus !== undefined ? rev.relationshipStatus : e.relationship_status;
+      const nextRev = {
+        project_id: projectId,
+        record_id: rev.recordId,
+        status: rev.status,
+        note: rev.note,
+        reviewed_at: now,
+        reviewed_by: 'notion-sync',
+      };
+      const nextLeadStatus: LeadStatus =
+        rev.leadStatus ??
+        resolveLeadStatus({
+          ...e,
+          relationship_status: nextRel,
+          review: nextRev,
+        });
       return {
         ...e,
-        relationship_status:
-          rev.relationshipStatus !== undefined ? rev.relationshipStatus : e.relationship_status,
-        review: {
-          project_id: projectId,
-          record_id: rev.recordId,
-          status: rev.status,
-          note: rev.note,
-          reviewed_at: now,
-          reviewed_by: 'notion-sync',
-        },
+        relationship_status: nextRel,
+        lead_status: nextLeadStatus,
+        review: nextRev,
       };
     });
   }

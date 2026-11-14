@@ -1,6 +1,7 @@
 import type { StructuredBrief } from '@/marcom/schemas/structured-brief';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import type { PersonalizationEntry } from '@/marcom/schemas/personalization';
+import type { LeadStatus } from '@/marcom/research/status';
 
 export interface NotionAccessiblePage {
   id: string;
@@ -37,6 +38,7 @@ export interface NotionDatabaseRowSnapshot {
   recordId: string | null;
   prospectName: string | null;
   lastEditedTime?: string | null;
+  leadStatus?: string | null;
   reviewStatus?: string | null;
   outreachStatus?: string | null;
   topSubjectLine?: string | null;
@@ -57,8 +59,9 @@ export interface NotionDatabaseRowSnapshot {
 export interface NotionReconciledReviewUpdate {
   recordId: string;
   status: 'needs_review' | 'shortlisted' | 'rejected' | 'enrichment_requested';
+  leadStatus?: LeadStatus;
   note: string | null;
-  relationshipStatus?: 'contacted' | null;
+  relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | null;
 }
 
 export interface NotionReconciledChanges {
@@ -80,8 +83,18 @@ export interface NotionProjectSyncRecord {
   campaignPageUrl: string;
   databaseId: string;
   databaseUrl: string;
+  /** Dedicated Sources database ID & URL */
+  sourcesDatabaseId?: string;
+  sourcesDatabaseUrl?: string;
+  /** Dedicated Outreach Messages database ID & URL */
+  outreachDatabaseId?: string;
+  outreachDatabaseUrl?: string;
   /** Maps Marcom research `record_id` -> Notion page ID inside the Prospects database */
   prospectPageIds: Record<string, string>;
+  /** Maps stable sourceKey (`record_id:source_id`) -> Notion page ID inside Sources database */
+  sourcePageIds?: Record<string, string>;
+  /** Maps stable messageKey (`record_id:platform`) -> Notion page ID inside Outreach Messages database */
+  messagePageIds?: Record<string, string>;
   syncedCount: number;
   lastSyncedAt: string;
   /** Timestamp before the current sync began, preserved across batch chunks */
@@ -115,8 +128,14 @@ export interface NotionSyncResult {
   campaignPageUrl: string;
   databaseId: string;
   databaseUrl: string;
+  sourcesDatabaseId?: string;
+  sourcesDatabaseUrl?: string;
+  outreachDatabaseId?: string;
+  outreachDatabaseUrl?: string;
   syncedCount: number;
   prospectsSynced: number;
+  sourcesSynced?: number;
+  messagesSynced?: number;
   createdCount: number;
   updatedCount: number;
   failedCount: number;
@@ -124,6 +143,8 @@ export interface NotionSyncResult {
   lastSyncedAt: string;
   priorLastSyncedAt?: string | null;
   prospectPageIds?: Record<string, string>;
+  sourcePageIds?: Record<string, string>;
+  messagePageIds?: Record<string, string>;
   existingRowsSnapshot?: NotionDatabaseRowSnapshot[];
   reconciledChanges?: NotionReconciledChanges;
   errors?: string[];
