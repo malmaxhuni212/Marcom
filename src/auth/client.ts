@@ -709,5 +709,9 @@ export async function authenticatedFetch(
     if (csrfToken) headers.set('X-CSRF-Token', csrfToken);
   }
 
-  return await fetch(input, { ...init, headers });
+  return await fetch(input, {
+    ...init,
+    cache: init.cache ?? 'no-store',
+    headers,
+  });
 }

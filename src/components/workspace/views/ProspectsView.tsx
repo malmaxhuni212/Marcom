@@ -1163,7 +1163,10 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     const researchList = bundle?.research ?? [];
     const serverSentMap: Record<string, boolean> = {};
     for (const entry of researchList) {
-      if (entry.relationship_status === 'contacted') {
+      if (
+        entry.lead_status === 'sent' ||
+        (!entry.lead_status && entry.relationship_status === 'contacted')
+      ) {
         serverSentMap[entry.record.record_id] = true;
       }
     }
@@ -1805,6 +1808,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       if (activeProject?.id) {
         try {
           localStorage.setItem(sentStorageKey(activeProject.id), JSON.stringify(next));
+          localStorage.setItem(`${sentStorageKey(activeProject.id)}_migrated`, '1');
         } catch {}
       }
       return next;

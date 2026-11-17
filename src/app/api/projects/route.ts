@@ -12,6 +12,9 @@ import { authorizeApiRequest } from '@/auth/access';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
 export async function GET(req: Request) {
   const access = await authorizeApiRequest(req);
   if (!access.ok) return access.response;
@@ -102,7 +105,9 @@ export async function GET(req: Request) {
 
     const projects: Project[] = mappedProjects.filter((p) => p !== null);
 
-    return NextResponse.json(projects);
+    return NextResponse.json(projects, {
+      headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
+    });
   } catch (error) {
     console.error('Error fetching projects:', error);
     return NextResponse.json({ error: 'Failed to fetch projects' }, { status: 500 });

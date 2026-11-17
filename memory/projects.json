@@ -1630,5 +1630,407 @@
     "notes": [],
     "configuration_revision": 1,
     "configuration_updated_at": "2026-11-13T02:45:49.525Z"
+  },
+  {
+    "project_id": "921d5162-42fe-4b68-8eab-b9f3ed6c9f41",
+    "name": "Maya Book Awards Acquisition Campaign",
+    "aliases": [],
+    "summary": "A marketing and communications strategy to grow author submissions, build community, and secure partnerships for the Maya Book Awards.",
+    "status": "READY_FOR_RESEARCH",
+    "structured_brief": {
+      "structured_brief_version": "1.0",
+      "project": {
+        "name": "Maya Book Awards Acquisition Campaign",
+        "description": "A marketing and communications strategy to grow author submissions, build community, and secure partnerships for the Maya Book Awards.",
+        "primary_objective": "Generate 2,000+ quality book submissions",
+        "secondary_objectives": [
+          "Increase international awareness of Maya Book Awards",
+          "Build a reusable database of authors, writers, publishers, organisations and communities",
+          "Develop partnerships that generate recurring awareness and submissions",
+          "Re‑engage previous entrants and existing Maya contacts",
+          "Build a stronger social and content presence around authors and books",
+          "Create a long‑term author community and referral network",
+          "Identify potential investors, sponsors and strategic supporters"
+        ],
+        "success_metrics": [
+          "Number of quality submissions (≥2,000)",
+          "Growth in awareness metrics (reach, engagement)",
+          "Database size and quality",
+          "Partnerships secured",
+          "Re‑engagement rate of previous entrants"
+        ]
+      },
+      "targets": [
+        {
+          "id": "target-1",
+          "target_type": "Authors and writers",
+          "entity_kind": "person",
+          "description": "Independent, emerging, published authors and writers active in online writing communities",
+          "geography_mode": "specified",
+          "geography": [
+            "United States",
+            "United Kingdom"
+          ],
+          "qualification_criteria": [
+            {
+              "text": "Independent authors, emerging writers, published authors and authors active in online writing communities",
+              "origin": "explicit",
+              "needs_operational_definition": false
+            }
+          ],
+          "exclusion_criteria": [],
+          "priority": "primary"
+        },
+        {
+          "id": "target-2",
+          "target_type": "Writing and literary communities",
+          "entity_kind": "organisation",
+          "description": "Writing groups, creative‑writing programmes, workshops, retreats, literary societies and author communities",
+          "geography_mode": "specified",
+          "geography": [
+            "United States",
+            "United Kingdom"
+          ],
+          "qualification_criteria": [
+            {
+              "text": "Writing groups, creative‑writing programmes, workshops, retreats, literary societies and author communities",
+              "origin": "explicit",
+              "needs_operational_definition": false
+            }
+          ],
+          "exclusion_criteria": [],
+          "priority": "secondary"
+        },
+        {
+          "id": "target-3",
+          "target_type": "Publishers and book‑industry organisations",
+          "entity_kind": "organisation",
+          "description": "Publishers, booksellers, book platforms, literary organisations, magazines and relevant media",
+          "geography_mode": "specified",
+          "geography": [
+            "United States",
+            "United Kingdom"
+          ],
+          "qualification_criteria": [
+            {
+              "text": "Publishers, booksellers, book platforms, literary organisations, magazines and relevant media",
+              "origin": "explicit",
+              "needs_operational_definition": false
+            }
+          ],
+          "exclusion_criteria": [],
+          "priority": "secondary"
+        },
+        {
+          "id": "target-4",
+          "target_type": "Universities and education",
+          "entity_kind": "organisation",
+          "description": "Creative‑writing departments, student writing communities and university networks",
+          "geography_mode": "specified",
+          "geography": [
+            "United States",
+            "United Kingdom"
+          ],
+          "qualification_criteria": [
+            {
+              "text": "Creative‑writing departments, student writing communities and university networks",
+              "origin": "explicit",
+              "needs_operational_definition": false
+            }
+          ],
+          "exclusion_criteria": [],
+          "priority": "secondary"
+        },
+        {
+          "id": "target-5",
+          "target_type": "Creators, influencers, investors and sponsors (either)",
+          "entity_kind": "either",
+          "description": "BookTok, Bookstagram, literary creators and other creators able to reach relevant author audiences; individuals or organisations that may provide funding, sponsorship, prizes, partnerships or long‑term support",
+          "geography_mode": "specified",
+          "geography": [
+            "United States",
+            "United Kingdom"
+          ],
+          "qualification_criteria": [
+            {
+              "text": "BookTok, Bookstagram, literary creators and other creators able to reach relevant author audiences; individuals or organisations that may provide funding, sponsorship, prizes, partnerships or long‑term support",
+              "origin": "explicit",
+              "needs_operational_definition": false
+            }
+          ],
+          "exclusion_criteria": [],
+          "priority": "secondary"
+        }
+      ],
+      "research": {
+        "required_fields": [
+          "Name",
+          "Role",
+          "Organisation",
+          "Location",
+          "Email",
+          "Best contact method",
+          "Relevant experience",
+          "Source links"
+        ],
+        "preferred_source_types": [
+          "LinkedIn",
+          "Twitter",
+          "Instagram",
+          "Goodreads",
+          "Publisher websites",
+          "Literary organisation websites",
+          "University websites"
+        ],
+        "evidence_requirements": [
+          "Publicly available professional information",
+          "Verified contact information",
+          "Evidence of relevance (e.g., author of book, membership in community)"
+        ],
+        "verification_requirements": [
+          "Cross‑check name and role with at least two sources",
+          "Confirm email via public domain or verified contact method"
+        ],
+        "unknown_handling": "If contact information is missing, record the best legitimate public route; if no contact info, mark unknown and skip outreach",
+        "search_settings": {
+          "keywords": [
+            "Authors and writers",
+            "Writing and literary communities",
+            "Publishers and book‑industry organisations",
+            "Universities and education",
+            "Creators, influencers, investors and sponsors",
+            "Independent authors, emerging writers, published authors and authors active in online writing communities",
+            "Writing groups, creative‑writing programmes, workshops, retreats, literary societies and author communities",
+            "Publishers, booksellers, book platforms, literary organisations, magazines and relevant media",
+            "Creative‑writing departments, student writing communities and university networks",
+            "BookTok, Bookstagram, literary creators and other creators able to reach relevant author audiences; individuals or organisations that may provide funding, sponsorship, prizes, partnerships or long‑term support"
+          ],
+          "excluded_keywords": [],
+          "preferred_domains": [],
+          "excluded_domains": [],
+          "default_result_limit": 10
+        }
+      },
+      "personalization": {
+        "allowed": [
+          "Books written",
+          "Role",
+          "Community involvement",
+          "Achievements"
+        ],
+        "preferred_details": [
+          "Recent publications",
+          "Community leadership",
+          "Relevant projects"
+        ],
+        "tone": [
+          "Professional",
+          "Respectful",
+          "Friendly"
+        ],
+        "avoid": [
+          "Generic greetings",
+          "Over‑familiar language",
+          "Invasive or non‑public personal data"
+        ]
+      },
+      "outreach": {
+        "objectives": [
+          "Generate 2,000+ quality submissions",
+          "Increase awareness",
+          "Build database",
+          "Secure partnerships",
+          "Re‑engage previous entrants",
+          "Build community"
+        ],
+        "channels": [
+          "Email",
+          "LinkedIn",
+          "Social media"
+        ],
+        "tone": [
+          "Professional"
+        ],
+        "approval_required": true
+      },
+      "database": {
+        "fields": [
+          {
+            "name": "Name",
+            "required": true,
+            "purpose": "Identify prospect",
+            "expected_source": "research"
+          },
+          {
+            "name": "Role",
+            "required": true,
+            "purpose": "Determine relevance",
+            "expected_source": "research"
+          },
+          {
+            "name": "Organisation",
+            "required": true,
+            "purpose": "Contextualise prospect",
+            "expected_source": "research"
+          },
+          {
+            "name": "Location",
+            "required": true,
+            "purpose": "Geographic targeting",
+            "expected_source": "research"
+          },
+          {
+            "name": "Email",
+            "required": true,
+            "purpose": "Primary contact",
+            "expected_source": "research"
+          },
+          {
+            "name": "Phone",
+            "required": false,
+            "purpose": "Alternative contact",
+            "expected_source": "research"
+          },
+          {
+            "name": "Best contact method",
+            "required": true,
+            "purpose": "Optimal outreach channel",
+            "expected_source": "research"
+          },
+          {
+            "name": "Relevant experience",
+            "required": false,
+            "purpose": "Personalisation basis",
+            "expected_source": "research"
+          },
+          {
+            "name": "Source links",
+            "required": true,
+            "purpose": "Evidence of data",
+            "expected_source": "research"
+          }
+        ]
+      },
+      "human_review": {
+        "requirements": [
+          "Verify relevance of prospect",
+          "Confirm evidence supports relevance",
+          "Check personalization angle",
+          "Select appropriate channel",
+          "Review draft message",
+          "Assess confidence/uncertainty"
+        ],
+        "approval_points": [
+          "Relevance",
+          "Evidence",
+          "Personalisation",
+          "Channel",
+          "Message"
+        ]
+      },
+      "constraints": [
+        "Priority markets: United States and United Kingdom",
+        "International expansion after initial outreach",
+        "GDPR compliance",
+        "No private or sensitive personal data",
+        "No fabricated data",
+        "No generic outreach",
+        "No contact with irrelevant or non‑decision‑maker individuals"
+      ],
+      "conflicts": [],
+      "approximations": [],
+      "unknowns_requiring_confirmation": [
+        {
+          "topic": "Exact prize structure and amounts",
+          "reason": "Required for accurate messaging",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Final submission deadline",
+          "reason": "Needed to time outreach and messaging",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Entry pricing and eligibility rules",
+          "reason": "Critical for eligibility communication",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Geographic/language eligibility",
+          "reason": "Defines target audience scope",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Final judging process and criteria",
+          "reason": "Important for credibility messaging",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Existing Maya audience/database size",
+          "reason": "Needed to gauge outreach scale",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Previous entrant performance",
+          "reason": "Inform re‑engagement strategy",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Available paid‑media budget",
+          "reason": "Determines media spend",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Tracking and analytics setup",
+          "reason": "Required for performance measurement",
+          "quote": null,
+          "blocking": true
+        },
+        {
+          "topic": "Final partnership/sponsorship proposition",
+          "reason": "Needed to craft partnership offers",
+          "quote": null,
+          "blocking": true
+        }
+      ]
+    },
+    "target_definitions": [
+      {
+        "target_type": "Authors and writers",
+        "definition": "Independent, emerging, published authors and writers active in online writing communities",
+        "aliases": []
+      },
+      {
+        "target_type": "Writing and literary communities",
+        "definition": "Writing groups, creative‑writing programmes, workshops, retreats, literary societies and author communities",
+        "aliases": []
+      },
+      {
+        "target_type": "Publishers and book‑industry organisations",
+        "definition": "Publishers, booksellers, book platforms, literary organisations, magazines and relevant media",
+        "aliases": []
+      },
+      {
+        "target_type": "Universities and education",
+        "definition": "Creative‑writing departments, student writing communities and university networks",
+        "aliases": []
+      },
+      {
+        "target_type": "Creators, influencers, investors and sponsors (either)",
+        "definition": "BookTok, Bookstagram, literary creators and other creators able to reach relevant author audiences; individuals or organisations that may provide funding, sponsorship, prizes, partnerships or long‑term support",
+        "aliases": []
+      }
+    ],
+    "notes": [],
+    "configuration_revision": 1,
+    "configuration_updated_at": "2026-11-13T12:37:08.719Z"
   }
 ]

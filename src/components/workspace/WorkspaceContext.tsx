@@ -186,6 +186,7 @@ function WorkspaceProviderRoot({
   const pollRef = useRef<number | null>(null);
   const initializedRef = useRef(false);
   const lastModeRef = useRef<boolean>(initialIsGuest);
+  const lastLocalMutationAtRef = useRef<number>(0);
 
   useEffect(() => {
     return subscribeGuestQuota((updated) => {
@@ -352,7 +353,39 @@ function WorkspaceProviderRoot({
     await loadBundle(id);
   }, [loadBundle, refreshProjects]);
 
+  // Live cross-device synchronization: refresh project list & active project bundle on window focus,
+  // tab visibility change, and every 6 seconds while the tab is visible.
+  useEffect(() => {
+    if (isPublicAuthRoute || typeof window === 'undefined') return;
+
+    const syncFromServer = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastLocalMutationAtRef.current < 4000) return;
+      void refreshProjects();
+      if (activeIdRef.current) {
+        void loadBundle(activeIdRef.current);
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        syncFromServer();
+      }
+    };
+
+    window.addEventListener('focus', syncFromServer);
+    document.addEventListener('visibilitychange', onVisibility);
+    const intervalId = window.setInterval(syncFromServer, 6000);
+
+    return () => {
+      window.removeEventListener('focus', syncFromServer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [isPublicAuthRoute, refreshProjects, loadBundle]);
+
   const updateDraft = useCallback((entry: PersonalizationEntry) => {
+    lastLocalMutationAtRef.current = Date.now();
     setBundle((current) => {
       if (!current || current.projectId !== entry.project_id) return current;
       const exists = current.drafts.some((draft) => draft.record_id === entry.record_id);
@@ -379,6 +412,7 @@ function WorkspaceProviderRoot({
       relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
       leadStatus?: LeadStatus | null,
     ) => {
+      lastLocalMutationAtRef.current = Date.now();
       setBundle((current) => {
         if (!current) return current;
         const nextResearch = current.research.map((entry) => {

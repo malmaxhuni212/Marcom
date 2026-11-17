@@ -61,11 +61,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     return NextResponse.json({ error: 'Project not found' }, { status: 404 });
   }
 
-  return NextResponse.json({
-    project,
-    research,
-    research_summary: summarizeResearch(research),
-  });
+  return NextResponse.json(
+    {
+      project,
+      research,
+      research_summary: summarizeResearch(research),
+    },
+    {
+      headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
+    },
+  );
 }
 
 /** Replace the human-reviewed campaign configuration using optimistic concurrency. */

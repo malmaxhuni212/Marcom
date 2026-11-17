@@ -726,11 +726,16 @@ export async function GET(req: Request, { params }: RouteCtx) {
 
   const summary = summarizePersonalizations(mergedEntries);
 
-  return NextResponse.json({
-    items: filtered,
-    summary,
-    settings,
-  });
+  return NextResponse.json(
+    {
+      items: filtered,
+      summary,
+      settings,
+    },
+    {
+      headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate' },
+    },
+  );
 }
 
 export async function POST(req: Request, { params }: RouteCtx) {

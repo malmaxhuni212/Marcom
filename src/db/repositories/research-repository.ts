@@ -239,19 +239,31 @@ export async function listResearch(
       row.engagementStatus === 'sent'
         ? 'contacted'
         : entry.relationship_status ?? null;
-    const resolvedLeadStatus = (row.leadStatus || entry.lead_status || resolveLeadStatus({ ...entry, relationship_status: resolvedRelationshipStatus })) as LeadStatus;
+    const reviewObj = {
+      project_id: campaignId,
+      record_id: entry.record.record_id,
+      status: reviewForResearchStatus(row.researchStatus),
+      note: row.reviewNotes,
+      reviewed_at: row.reviewedAt.toISOString(),
+      reviewed_by: row.researchStatus === 'review_required' ? 'system' : 'user',
+    };
+    const fallbackStatus = resolveLeadStatus({
+      ...entry,
+      relationship_status: resolvedRelationshipStatus,
+      review: reviewObj,
+    });
+    const resolvedLeadStatus = (
+      (row.leadStatus && row.leadStatus !== 'to_review' ? row.leadStatus : null) ||
+      entry.lead_status ||
+      fallbackStatus ||
+      row.leadStatus ||
+      'to_review'
+    ) as LeadStatus;
     return [{
       ...entry,
       relationship_status: resolvedRelationshipStatus,
       lead_status: resolvedLeadStatus,
-      review: {
-        project_id: campaignId,
-        record_id: entry.record.record_id,
-        status: reviewForResearchStatus(row.researchStatus),
-        note: row.reviewNotes,
-        reviewed_at: row.reviewedAt.toISOString(),
-        reviewed_by: row.researchStatus === 'review_required' ? 'system' : 'user',
-      },
+      review: reviewObj,
     }];
   }).sort((left, right) => Date.parse(right.record.researched_at) - Date.parse(left.record.researched_at));
 }
