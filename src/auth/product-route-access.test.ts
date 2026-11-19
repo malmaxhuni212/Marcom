@@ -19,6 +19,9 @@ test('AUTH-003 every product API handler invokes the shared access gate', () => 
     const name = relative(process.cwd(), file).replaceAll('\\', '/');
     if (
       name === 'src/app/api/v1/auth/session/route.ts' ||
+      name === 'src/app/api/v1/auth/register/route.ts' ||
+      name === 'src/app/api/v1/auth/google/route.ts' ||
+      name === 'src/app/api/v1/auth/google/callback/route.ts' ||
       name === 'src/app/api/internal/v1/auth/bootstrap/route.ts'
     ) continue;
 

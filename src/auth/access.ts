@@ -6,7 +6,11 @@ import { getAuthCookieConfiguration, getRequestCookie } from './cookies';
 import { resolveGuestIdentity, type GuestIdentity } from './guest';
 import { problemResponse, validateRequestOrigin } from './http';
 import { validateSession, verifySessionCsrfToken, type ValidSession } from './session';
-import { resolveLocalPilotActor, type ActorContext } from '@/db/local-actor';
+import {
+  LOCAL_WORKSPACE_ID,
+  resolveLocalPilotActor,
+  type ActorContext,
+} from '@/db/local-actor';
 
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -86,26 +90,24 @@ export async function authorizeApiRequest(
       const hostname = new URL(request.url).hostname;
       if (!isLoopbackHostname(hostname)) return authenticationRequired();
 
-      if (process.env.AUTH_SECRET) {
-        try {
-          const auth = getAuthConfiguration();
-          const cookies = getAuthCookieConfiguration(auth.secureCookies);
-          const token = getRequestCookie(request, cookies.sessionName);
-          const session = token ? await validateSession(token, auth.authSecret) : null;
-          if (session) {
-            return {
-              ok: true,
-              mode: 'local',
-              actor: session.actor,
-              session,
-              allowFileFallback: true,
-              isGuest: false,
-              guest: null,
-            };
-          }
-        } catch {
-          // Ignore optional session lookup failure in local mode
+      try {
+        const auth = getAuthConfiguration();
+        const cookies = getAuthCookieConfiguration(auth.secureCookies);
+        const token = getRequestCookie(request, cookies.sessionName);
+        const session = token ? await validateSession(token, auth.authSecret) : null;
+        if (session) {
+          return {
+            ok: true,
+            mode: 'local',
+            actor: session.actor,
+            session,
+            allowFileFallback: session.actor.workspaceId === LOCAL_WORKSPACE_ID,
+            isGuest: false,
+            guest: null,
+          };
         }
+      } catch {
+        // Ignore optional session lookup failure in local mode
       }
 
       if (options?.allowGuest) {

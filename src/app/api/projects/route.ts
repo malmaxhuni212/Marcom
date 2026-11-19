@@ -6,6 +6,7 @@ import { listPersonalizations as listDbPersonalizations } from '@/db/repositorie
 import { listPersonalizations as listFilePersonalizations } from '@/marcom/memory/personalization-store';
 import { Project } from '@/types';
 import { archiveCampaign, listCampaigns } from '@/db/repositories/campaign-repository';
+import { LOCAL_WORKSPACE_ID } from '@/db/local-actor';
 import { JsonFileMemoryStore } from '@/marcom/memory/store';
 import type { ProjectMemory } from '@/marcom/memory/types';
 import { authorizeApiRequest } from '@/auth/access';
@@ -23,6 +24,9 @@ export async function GET(req: Request) {
     let isDb = false;
     const actor = access.actor;
 
+    const isSharedPilotWorkspace =
+      actor.workspaceId === LOCAL_WORKSPACE_ID && actor.workspaceKind !== 'personal';
+
     if (isDatabaseConfigured()) {
       try {
         projectMemories = await listCampaigns(actor);
@@ -32,7 +36,7 @@ export async function GET(req: Request) {
       }
     }
 
-    if (!projectMemories || projectMemories.length === 0) {
+    if (isSharedPilotWorkspace && (!projectMemories || projectMemories.length === 0)) {
       try {
         const store = new JsonFileMemoryStore();
         projectMemories = store.projects();

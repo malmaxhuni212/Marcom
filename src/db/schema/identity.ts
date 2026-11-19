@@ -20,6 +20,7 @@ export const workspaces = pgTable(
     id: uuid('id').primaryKey(),
     name: varchar('name', { length: 160 }).notNull(),
     slug: varchar('slug', { length: 80 }).notNull(),
+    kind: varchar('kind', { length: 24 }).notNull().default('shared'),
     status: varchar('status', { length: 24 }).notNull(),
     defaultTimezone: varchar('default_timezone', { length: 64 })
       .notNull()
@@ -29,6 +30,7 @@ export const workspaces = pgTable(
   },
   (table) => [
     uniqueIndex('workspaces_slug_unique').on(table.slug),
+    check('workspaces_kind_check', sql`${table.kind} in ('personal', 'shared')`),
     check('workspaces_status_check', sql`${table.status} in ('active', 'suspended', 'archived')`),
   ],
 );
@@ -106,6 +108,7 @@ export const workspaceMemberships = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),
+    role: varchar('role', { length: 24 }).notNull().default('owner'),
     status: varchar('status', { length: 24 }).notNull(),
     joinedAt: timestamp('joined_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -121,6 +124,10 @@ export const workspaceMemberships = pgTable(
       table.id,
     ),
     index('workspace_memberships_workspace_status_idx').on(table.workspaceId, table.status),
+    check(
+      'workspace_memberships_role_check',
+      sql`${table.role} in ('owner', 'admin', 'editor', 'viewer')`,
+    ),
     check(
       'workspace_memberships_status_check',
       sql`${table.status} in ('active', 'suspended', 'removed')`,
