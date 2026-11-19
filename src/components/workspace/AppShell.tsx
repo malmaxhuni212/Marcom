@@ -567,7 +567,15 @@ function GuestUsageMenu() {
 }
 
 function AccountMenu() {
-  const { bundle, isGuest, userDisplayName, signOutTeamSession } = useWorkspace();
+  const {
+    bundle,
+    isGuest,
+    userDisplayName,
+    workspaceName,
+    workspaceKind,
+    userRole,
+    signOutTeamSession,
+  } = useWorkspace();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -586,12 +594,12 @@ function AccountMenu() {
         <GuestUsageMenu />
         <Link
           href="/login"
-          title="Team Login"
+          title="Sign in or create account"
           className="inline-flex h-[38px] sm:h-[42px] items-center gap-1.5 rounded-xl border border-[#2E6B75] bg-[#12313A] px-2.5 sm:px-3.5 text-xs sm:text-[13px] font-semibold text-[#9BE6EE] no-underline transition hover:border-[#5ED3DF] hover:bg-[#173D48] hover:text-[#F1F2F4] shrink-0"
         >
           <Icon name="shield" size={14} stroke={2} />
-          <span className="hidden sm:inline">Team Login</span>
-          <span className="sm:hidden text-[11px]">Login</span>
+          <span className="hidden sm:inline">Sign In / Register</span>
+          <span className="sm:hidden text-[11px]">Sign In</span>
         </Link>
       </div>
     );
@@ -622,10 +630,26 @@ function AccountMenu() {
         <section role="dialog" aria-label="Account" className="absolute right-0 top-[calc(100%+8px)] z-[60] w-[320px] max-w-[calc(100vw-32px)] rounded-[20px] border border-[#2E333D] bg-[#171A20] shadow-[0_24px_60px_rgba(0,0,0,0.6)]">
           <div className="flex items-center gap-3 border-b border-[#2A2F39] px-[18px] py-4">
             <span className="flex h-10 w-10 items-center justify-center rounded-[20px] border border-[#2A2F39] bg-[#1F232B] text-[15px] font-semibold">{initials(displayName)}</span>
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-sm font-semibold">{displayName}</span>
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex items-center gap-2">
+                <span className="truncate text-sm font-semibold">{displayName}</span>
+                <span
+                  className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                    workspaceKind === 'personal'
+                      ? 'border border-[#2E6B75] bg-[#12313A] text-[#9BE6EE]'
+                      : 'border border-[#3B3577] bg-[#26224A] text-[#CFC8FF]'
+                  }`}
+                >
+                  {workspaceKind === 'personal' ? 'Personal' : 'Shared Team'}
+                </span>
+              </span>
               <span className="truncate text-xs text-[#8A909C]">
-                {[bundle?.settings?.sender_role, bundle?.settings?.organisation].filter(Boolean).join(' · ') || 'MARCOM internal team access'}
+                {workspaceName ||
+                  [bundle?.settings?.sender_role, bundle?.settings?.organisation]
+                    .filter(Boolean)
+                    .join(' · ') ||
+                  'MARCOM workspace access'}
+                {userRole ? ` · ${userRole}` : ''}
               </span>
             </span>
           </div>

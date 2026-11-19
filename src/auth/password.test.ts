@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  createGoogleOAuthState,
+  verifyGoogleOAuthState,
+} from './google';
+import {
+  deriveUsernameCandidate,
   hashPassword,
+  hashUserPassword,
   normalizeUsername,
   PASSWORD_MAX_LENGTH,
+  validateEmail,
   validatePassword,
+  validateUserPassword,
   validateUsername,
   verifyPassword,
 } from './password';
@@ -40,4 +48,39 @@ test('rejects malformed or unsupported password hashes', async () => {
     ),
     false,
   );
+});
+
+test('validates and hashes individual user passwords (8-64 chars, 1 uppercase & 1 number) and emails', async () => {
+  assert.throws(() => validateUserPassword('Short7!'), /at least 8 characters/);
+  assert.throws(() => validateUserPassword('lowercase123'), /uppercase letter and one number/);
+  assert.throws(() => validateUserPassword('NoNumbersHere'), /uppercase letter and one number/);
+  assert.throws(() => validateUserPassword(`A1${'a'.repeat(63)}`), /not exceed 64 characters/);
+  assert.doesNotThrow(() => validateUserPassword('Marcom12'));
+  const hash = await hashUserPassword('Marcom2026');
+  assert.equal(await verifyPassword('Marcom2026', hash), true);
+
+  assert.equal(validateEmail('  Alex.Morgan@Example.COM '), 'alex.morgan@example.com');
+  assert.throws(() => validateEmail('invalid-email'), /valid email/);
+  assert.equal(deriveUsernameCandidate('Alex.Morgan@Example.COM'), 'alex.morgan');
+});
+
+test('signs and verifies Google OAuth state tokens with expiry protection', () => {
+  const secret = 'test-google-state-secret-with-at-least-32-bytes';
+  const now = 1_700_000_000_000;
+  const state = createGoogleOAuthState(
+    { returnOrigin: 'http://127.0.0.1:3000', returnTo: '/prospects' },
+    secret,
+    now,
+  );
+
+  const verified = verifyGoogleOAuthState(state, secret, now + 5_000);
+  assert.equal(verified.valid, true);
+  assert.equal(verified.returnOrigin, 'http://127.0.0.1:3000');
+  assert.equal(verified.returnTo, '/prospects');
+
+  const expired = verifyGoogleOAuthState(state, secret, now + 15 * 60 * 1000);
+  assert.equal(expired.valid, false);
+
+  const tampered = verifyGoogleOAuthState(`${state}x`, secret, now + 1_000);
+  assert.equal(tampered.valid, false);
 });

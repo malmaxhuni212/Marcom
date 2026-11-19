@@ -12,9 +12,13 @@ const MAX_MEMORY = 64 * 1024 * 1024;
 export const USERNAME_MIN_LENGTH = 3;
 export const USERNAME_MAX_LENGTH = 64;
 export const PASSWORD_MIN_LENGTH = 16;
+export const INDIVIDUAL_PASSWORD_MIN_LENGTH = 8;
+export const INDIVIDUAL_PASSWORD_MAX_LENGTH = 64;
 export const PASSWORD_MAX_LENGTH = 128;
+export const EMAIL_MAX_LENGTH = 320;
 
 const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface ScryptParameters {
   cost: number;
@@ -83,8 +87,77 @@ export function validatePassword(value: string): void {
   }
 }
 
+export function validateUserPassword(value: string): void {
+  const length = lengthInCodePoints(value);
+
+  if (length > INDIVIDUAL_PASSWORD_MAX_LENGTH) {
+    throw new Error(
+      `Password must not exceed ${INDIVIDUAL_PASSWORD_MAX_LENGTH} characters.`,
+    );
+  }
+
+  if (
+    length < INDIVIDUAL_PASSWORD_MIN_LENGTH ||
+    !/[A-Z]/.test(value) ||
+    !/[0-9]/.test(value)
+  ) {
+    throw new Error(
+      `Password must be at least ${INDIVIDUAL_PASSWORD_MIN_LENGTH} characters and include at least one uppercase letter and one number.`,
+    );
+  }
+}
+
+export function normalizeEmail(value: string): string {
+  return value.normalize('NFKC').trim().toLowerCase();
+}
+
+export function validateEmail(value: string): string {
+  const normalized = normalizeEmail(value);
+  if (!normalized || normalized.length > EMAIL_MAX_LENGTH || !EMAIL_PATTERN.test(normalized)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  return normalized;
+}
+
+export function deriveUsernameCandidate(emailOrName: string): string {
+  const localPart = emailOrName.includes('@') ? emailOrName.split('@')[0] ?? '' : emailOrName;
+  const cleaned = localPart
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 48);
+
+  if (cleaned.length >= USERNAME_MIN_LENGTH && USERNAME_PATTERN.test(cleaned)) {
+    return cleaned;
+  }
+  const padded = `${cleaned || 'user'}-${randomBytes(3).toString('hex')}`
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 48);
+  return padded;
+}
+
 export async function hashPassword(password: string): Promise<string> {
   validatePassword(password);
+
+  const salt = randomBytes(SALT_LENGTH);
+  const derivedKey = await deriveKey(password, salt, {
+    cost: COST,
+    blockSize: BLOCK_SIZE,
+    parallelization: PARALLELIZATION,
+  });
+
+  return [
+    ALGORITHM,
+    `v=${FORMAT_VERSION}`,
+    `N=${COST},r=${BLOCK_SIZE},p=${PARALLELIZATION}`,
+    salt.toString('base64url'),
+    derivedKey.toString('base64url'),
+  ].join('$');
+}
+
+export async function hashUserPassword(password: string): Promise<string> {
+  validateUserPassword(password);
 
   const salt = randomBytes(SALT_LENGTH);
   const derivedKey = await deriveKey(password, salt, {

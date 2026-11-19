@@ -75,6 +75,18 @@ test('AUTH-003 proxy allows login, bootstrap, and guest API entry points while k
         200,
       );
       assert.equal(
+        proxy(new NextRequest('https://pilot.example.test/api/v1/auth/register')).status,
+        200,
+      );
+      assert.equal(
+        proxy(new NextRequest('https://pilot.example.test/api/v1/auth/google')).status,
+        200,
+      );
+      assert.equal(
+        proxy(new NextRequest('https://pilot.example.test/api/v1/auth/google/callback')).status,
+        200,
+      );
+      assert.equal(
         proxy(
           new NextRequest('https://pilot.example.test/api/internal/v1/auth/bootstrap'),
         ).status,

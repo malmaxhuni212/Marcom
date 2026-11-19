@@ -107,6 +107,9 @@ interface WorkspaceValue {
   // Guest & Team access state
   isGuest: boolean;
   userDisplayName: string;
+  workspaceName: string | null;
+  workspaceKind: 'personal' | 'shared' | null;
+  userRole: 'owner' | 'admin' | 'editor' | 'viewer' | null;
   guestQuota: GuestQuotaSnapshot | null;
   refreshQuota: () => Promise<void>;
   resetGuestWorkspace: () => Promise<void>;
@@ -163,6 +166,9 @@ function WorkspaceProviderRoot({
   const [userDisplayName, setUserDisplayName] = useState<string>(
     initialAccess?.displayName ?? 'Guest',
   );
+  const [workspaceName, setWorkspaceName] = useState<string | null>(null);
+  const [workspaceKind, setWorkspaceKind] = useState<'personal' | 'shared' | null>(null);
+  const [userRole, setUserRole] = useState<'owner' | 'admin' | 'editor' | 'viewer' | null>(null);
   const [guestQuota, setGuestQuota] = useState<GuestQuotaSnapshot | null>(() =>
     getLatestGuestQuota(),
   );
@@ -201,6 +207,9 @@ function WorkspaceProviderRoot({
       setClientAccessMode(nextIsGuest ? 'guest' : 'team');
       setIsGuest(nextIsGuest);
       setUserDisplayName(info.displayName);
+      setWorkspaceName(info.workspaceName);
+      setWorkspaceKind(info.workspaceKind);
+      setUserRole(info.role);
       if (info.quota) {
         setGuestQuota(info.quota);
       }
@@ -841,6 +850,9 @@ function WorkspaceProviderRoot({
       closeResearch: () => setResearchDialog({ open: false }),
       isGuest,
       userDisplayName,
+      workspaceName,
+      workspaceKind,
+      userRole,
       guestQuota,
       refreshQuota,
       resetGuestWorkspace,
@@ -869,6 +881,9 @@ function WorkspaceProviderRoot({
       researchDialog,
       isGuest,
       userDisplayName,
+      workspaceName,
+      workspaceKind,
+      userRole,
       guestQuota,
       refreshQuota,
       resetGuestWorkspace,

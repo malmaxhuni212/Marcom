@@ -1,9 +1,9 @@
 import { createHmac, randomUUID } from 'node:crypto';
-import { and, eq, gte } from 'drizzle-orm';
+import { and, asc, eq, gte, or } from 'drizzle-orm';
 import { getDatabase, type MarcomDatabase } from '@/db/client';
 import { LOCAL_WORKSPACE_ID, type ActorContext } from '@/db/local-actor';
 import { authLoginAttempts, users, workspaceMemberships, workspaces } from '@/db/schema';
-import { normalizeUsername, validateUsername, verifyPassword } from './password';
+import { normalizeEmail, normalizeUsername, validateEmail, validateUsername, verifyPassword } from './password';
 
 const DUMMY_PASSWORD_HASH =
   'scrypt$v=1$N=32768,r=8,p=3$lHfBYPP24GbC29PByy3TMg$x21M5nd_6NDJ3XTnRB36hBfNETF_29F_GI87jG82g9U';
@@ -59,7 +59,6 @@ export async function authenticatePasswordCredential(
     .from(authLoginAttempts)
     .where(
       and(
-        eq(authLoginAttempts.workspaceId, LOCAL_WORKSPACE_ID),
         eq(authLoginAttempts.identifierHash, identifierHash),
         eq(authLoginAttempts.succeeded, false),
         gte(authLoginAttempts.attemptedAt, attemptWindowStart),
@@ -77,18 +76,39 @@ export async function authenticatePasswordCredential(
   }
 
   let username: string | null = null;
-  try {
-    username = validateUsername(input.username);
-  } catch {
-    username = null;
+  let emailNormalized: string | null = null;
+  if (input.username.includes('@')) {
+    try {
+      emailNormalized = validateEmail(input.username);
+    } catch {
+      emailNormalized = normalizeEmail(input.username);
+    }
+  } else {
+    try {
+      username = validateUsername(input.username);
+    } catch {
+      username = null;
+    }
   }
 
-  const [identity] = username
+  const identityMatchCondition = emailNormalized
+    ? or(
+        eq(users.emailNormalized, emailNormalized),
+        eq(users.usernameNormalized, emailNormalized),
+      )
+    : username
+      ? eq(users.usernameNormalized, username)
+      : null;
+
+  const [identity] = identityMatchCondition
     ? await database
         .select({
           workspaceId: workspaceMemberships.workspaceId,
           userId: users.id,
           membershipId: workspaceMemberships.id,
+          role: workspaceMemberships.role,
+          workspaceKind: workspaces.kind,
+          workspaceName: workspaces.name,
           displayName: users.displayName,
           credentialVersion: users.credentialVersion,
           passwordHash: users.passwordHash,
@@ -98,14 +118,14 @@ export async function authenticatePasswordCredential(
         .innerJoin(workspaces, eq(workspaces.id, workspaceMemberships.workspaceId))
         .where(
           and(
-            eq(users.usernameNormalized, username),
+            identityMatchCondition,
             eq(users.authMethod, 'password'),
             eq(users.status, 'active'),
-            eq(workspaceMemberships.workspaceId, LOCAL_WORKSPACE_ID),
             eq(workspaceMemberships.status, 'active'),
             eq(workspaces.status, 'active'),
           ),
         )
+        .orderBy(asc(workspaces.kind))
         .limit(1)
     : [];
 
@@ -118,7 +138,7 @@ export async function authenticatePasswordCredential(
   if (!identity || !succeeded) {
     await database.insert(authLoginAttempts).values({
       id: randomUUID(),
-      workspaceId: LOCAL_WORKSPACE_ID,
+      workspaceId: identity?.workspaceId ?? LOCAL_WORKSPACE_ID,
       identifierHash,
       sourceHash,
       succeeded: false,
@@ -132,7 +152,6 @@ export async function authenticatePasswordCredential(
       .delete(authLoginAttempts)
       .where(
         and(
-          eq(authLoginAttempts.workspaceId, LOCAL_WORKSPACE_ID),
           eq(authLoginAttempts.identifierHash, identifierHash),
           eq(authLoginAttempts.succeeded, false),
         ),
@@ -140,7 +159,7 @@ export async function authenticatePasswordCredential(
 
     await transaction.insert(authLoginAttempts).values({
       id: randomUUID(),
-      workspaceId: LOCAL_WORKSPACE_ID,
+      workspaceId: identity.workspaceId,
       identifierHash,
       sourceHash,
       succeeded: true,
@@ -159,6 +178,9 @@ export async function authenticatePasswordCredential(
       workspaceId: identity.workspaceId,
       userId: identity.userId,
       membershipId: identity.membershipId,
+      role: (identity.role as ActorContext['role']) ?? 'owner',
+      workspaceKind: (identity.workspaceKind as ActorContext['workspaceKind']) ?? 'shared',
+      workspaceName: identity.workspaceName,
     },
     displayName: identity.displayName,
     credentialVersion: identity.credentialVersion,

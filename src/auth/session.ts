@@ -158,7 +158,10 @@ export async function validateSession(
       currentCredentialVersion: users.credentialVersion,
       userStatus: users.status,
       membershipStatus: workspaceMemberships.status,
+      membershipRole: workspaceMemberships.role,
       workspaceStatus: workspaces.status,
+      workspaceKind: workspaces.kind,
+      workspaceName: workspaces.name,
     })
     .from(authSessions)
     .innerJoin(users, eq(users.id, authSessions.userId))
@@ -202,6 +205,9 @@ export async function validateSession(
       workspaceId: record.workspaceId,
       userId: record.userId,
       membershipId: record.membershipId,
+      role: (record.membershipRole as ActorContext['role']) ?? 'owner',
+      workspaceKind: (record.workspaceKind as ActorContext['workspaceKind']) ?? 'shared',
+      workspaceName: record.workspaceName,
     },
     displayName: record.displayName,
     csrfTokenHash: record.csrfTokenHash,

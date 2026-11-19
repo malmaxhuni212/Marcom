@@ -18,13 +18,16 @@ export function getAuthConfiguration(
   environment: Record<string, string | undefined> = process.env,
 ): AuthConfiguration {
   let envToParse = environment;
-  if (!environment.AUTH_SECRET) {
+  if (!environment.AUTH_SECRET || (environment === process.env && !environment.APP_ORIGIN)) {
     try {
       const access = getAccessConfiguration(environment);
       if (access.mode === 'local') {
         envToParse = {
           ...environment,
-          AUTH_SECRET: LOCAL_DEV_FALLBACK_SECRET,
+          AUTH_SECRET: environment.AUTH_SECRET || LOCAL_DEV_FALLBACK_SECRET,
+          ...(environment === process.env && !environment.APP_ORIGIN
+            ? { APP_ORIGIN: 'http://127.0.0.1:3000' }
+            : {}),
         };
       }
     } catch {

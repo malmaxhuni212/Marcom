@@ -149,6 +149,14 @@ export async function POST(request: Request): Promise<NextResponse> {
       authenticated: true,
       displayName: session.displayName,
       absoluteExpiresAt: session.absoluteExpiresAt.toISOString(),
+      workspaceId: authentication.actor.workspaceId,
+      ...(authentication.actor.workspaceName
+        ? { workspaceName: authentication.actor.workspaceName }
+        : {}),
+      ...(authentication.actor.workspaceKind
+        ? { workspaceKind: authentication.actor.workspaceKind }
+        : {}),
+      ...(authentication.actor.role ? { role: authentication.actor.role } : {}),
     };
     const response = NextResponse.json(responseBody, {
       status: 201,
@@ -187,6 +195,10 @@ export async function GET(request: Request): Promise<NextResponse> {
       authenticated: true,
       displayName: session.displayName,
       absoluteExpiresAt: session.absoluteExpiresAt.toISOString(),
+      workspaceId: session.actor.workspaceId,
+      ...(session.actor.workspaceName ? { workspaceName: session.actor.workspaceName } : {}),
+      ...(session.actor.workspaceKind ? { workspaceKind: session.actor.workspaceKind } : {}),
+      ...(session.actor.role ? { role: session.actor.role } : {}),
     };
     return NextResponse.json(responseBody, {
       headers: { 'Cache-Control': 'no-store' },

@@ -7,10 +7,16 @@ export const LOCAL_WORKSPACE_ID = '10000000-0000-4000-8000-000000000001';
 export const LOCAL_USER_ID = '10000000-0000-4000-8000-000000000002';
 export const LOCAL_MEMBERSHIP_ID = '10000000-0000-4000-8000-000000000003';
 
+export type WorkspaceRole = 'owner' | 'admin' | 'editor' | 'viewer';
+export type WorkspaceKind = 'personal' | 'shared';
+
 export interface ActorContext {
   workspaceId: string;
   userId: string;
   membershipId: string;
+  role?: WorkspaceRole;
+  workspaceKind?: WorkspaceKind;
+  workspaceName?: string;
 }
 
 export type LocalPilotActor = ActorContext;
@@ -20,6 +26,9 @@ export function getLocalPilotActor(): ActorContext {
     workspaceId: LOCAL_WORKSPACE_ID,
     userId: LOCAL_USER_ID,
     membershipId: LOCAL_MEMBERSHIP_ID,
+    role: 'owner',
+    workspaceKind: 'shared',
+    workspaceName: 'MARCOM Local Pilot',
   };
 }
 

@@ -631,6 +631,10 @@ export async function refreshGuestSessionAndQuota(): Promise<{
   authenticated: boolean;
   mode: ClientMode;
   displayName: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  workspaceKind: 'personal' | 'shared' | null;
+  role: 'owner' | 'admin' | 'editor' | 'viewer' | null;
   quota: GuestQuotaSnapshot | null;
 }> {
   const headers = new Headers();
@@ -648,6 +652,10 @@ export async function refreshGuestSessionAndQuota(): Promise<{
       authenticated: false,
       mode: currentClientMode,
       displayName: 'Guest',
+      workspaceId: null,
+      workspaceName: null,
+      workspaceKind: null,
+      role: null,
       quota: latestGuestQuota,
     };
   }
@@ -655,6 +663,10 @@ export async function refreshGuestSessionAndQuota(): Promise<{
     authenticated?: boolean;
     mode?: ClientMode;
     displayName?: string;
+    workspaceId?: string | null;
+    workspaceName?: string | null;
+    workspaceKind?: 'personal' | 'shared' | null;
+    role?: 'owner' | 'admin' | 'editor' | 'viewer' | null;
     guestToken?: string;
     quota?: GuestQuotaSnapshot;
   };
@@ -670,6 +682,10 @@ export async function refreshGuestSessionAndQuota(): Promise<{
     authenticated: Boolean(data.authenticated),
     mode,
     displayName: data.displayName ?? (data.authenticated ? 'Team Member' : 'Guest'),
+    workspaceId: data.workspaceId ?? null,
+    workspaceName: data.workspaceName ?? null,
+    workspaceKind: data.workspaceKind ?? null,
+    role: data.role ?? null,
     quota: data.quota ?? latestGuestQuota,
   };
 }
