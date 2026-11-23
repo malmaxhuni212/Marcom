@@ -90,6 +90,7 @@ interface WorkspaceValue {
     note: string | null,
     relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
     leadStatus?: LeadStatus | null,
+    rating?: number | null,
   ) => void;
   setSettings: (settings: PersonalizationSettings) => void;
   researchRun: ResearchRun | null;
@@ -420,6 +421,7 @@ function WorkspaceProviderRoot({
       note: string | null,
       relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
       leadStatus?: LeadStatus | null,
+      rating?: number | null,
     ) => {
       lastLocalMutationAtRef.current = Date.now();
       setBundle((current) => {
@@ -434,11 +436,16 @@ function WorkspaceProviderRoot({
               : status !== 'shortlisted'
                 ? null
                 : entry.relationship_status ?? null;
+          const nextRating =
+            rating !== undefined
+              ? rating
+              : (entry.lead_rating ?? entry.review?.rating ?? null);
           const review = {
             project_id: current.projectId,
             record_id: recordId,
             status,
             note,
+            rating: nextRating,
             reviewed_at: new Date().toISOString(),
             reviewed_by: entry.review?.reviewed_by ?? 'user',
           };
@@ -453,6 +460,7 @@ function WorkspaceProviderRoot({
             ...entry,
             relationship_status: nextRelationshipStatus,
             lead_status: nextLeadStatus,
+            lead_rating: nextRating,
             review,
           };
         });

@@ -162,6 +162,7 @@ export async function POST(request: Request, { params }: RouteContext) {
             llmProvider,
             existingNames: existing.flatMap((e) => [e.seed.name, e.record.identity.name ?? '']),
             existingUrls: existing.flatMap((e) => [e.seed.website ?? '', e.record.websites?.[0]?.url ?? '']),
+            existingEntries: existing,
             iteration,
           });
           iteration++;
@@ -198,6 +199,7 @@ export async function POST(request: Request, { params }: RouteContext) {
                 store,
                 searchProvider,
                 llmProvider,
+                existingEntries: currentEntries,
               });
               if (task.cancelled) break;
               saveFileResearch(campaignId, {
