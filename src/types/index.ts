@@ -9,6 +9,9 @@ export interface Project {
   status: 'active' | 'paused' | 'completed' | 'draft';
   accentColor: 'blue' | 'pink' | 'purple' | 'amber';
   icon: string;
+  isShared?: boolean;
+  memberCount?: number;
+  role?: 'owner' | 'editor' | 'viewer';
 }
 
 export interface Agent {

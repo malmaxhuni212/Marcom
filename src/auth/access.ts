@@ -7,9 +7,15 @@ import { resolveGuestIdentity, type GuestIdentity } from './guest';
 import { problemResponse, validateRequestOrigin } from './http';
 import {
   hasActorPermission,
+  hasRolePermission,
   permissionDeniedDetail,
   type WorkspacePermission,
 } from './permissions';
+import {
+  resolveCampaignActorAccess,
+  type ResolvedCampaignAccess,
+} from './campaign-sharing';
+import { isDatabaseConfigured } from '@/db/env';
 import { validateSession, verifySessionCsrfToken, type ValidSession } from './session';
 import {
   LOCAL_WORKSPACE_ID,
@@ -39,6 +45,7 @@ export type AuthorizedRequest = {
   allowFileFallback: boolean;
   isGuest: boolean;
   guest: GuestIdentity | null;
+  campaignAccess?: ResolvedCampaignAccess;
 };
 
 export type RejectedRequest = { ok: false; response: NextResponse };
@@ -228,6 +235,69 @@ export async function authorizeApiRequest(
 
     return authenticationRequired();
   } catch (error) {
+    return internalFailure(error);
+  }
+}
+
+export async function authorizeCampaignRequest(
+  request: Request,
+  campaignId: string,
+  options?: AuthorizeApiOptions,
+): Promise<AuthorizedRequest | RejectedRequest> {
+  const baseAccess = await authorizeApiRequest(request, {
+    allowGuest: options?.allowGuest,
+    requireAuthenticatedSession: options?.requireAuthenticatedSession,
+  });
+  if (!baseAccess.ok) return baseAccess;
+
+  if (!campaignId || !campaignId.trim()) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'Project ID is required' }, { status: 400 }),
+    };
+  }
+
+  if (baseAccess.isGuest) {
+    return baseAccess;
+  }
+
+  if (!isDatabaseConfigured()) {
+    if (options?.permission && !hasActorPermission(baseAccess.actor, options.permission)) {
+      return forbiddenPermission(options.permission);
+    }
+    return baseAccess;
+  }
+
+  try {
+    const resolved = await resolveCampaignActorAccess(baseAccess.actor, campaignId);
+    if (!resolved) {
+      if (baseAccess.allowFileFallback) {
+        if (options?.permission && !hasActorPermission(baseAccess.actor, options.permission)) {
+          return forbiddenPermission(options.permission);
+        }
+        return baseAccess;
+      }
+      return {
+        ok: false,
+        response: NextResponse.json({ error: 'Project not found' }, { status: 404 }),
+      };
+    }
+
+    if (options?.permission && !hasRolePermission(resolved.role, options.permission)) {
+      return forbiddenPermission(options.permission);
+    }
+
+    return {
+      ...baseAccess,
+      actor: resolved.actor,
+      allowFileFallback:
+        baseAccess.allowFileFallback && resolved.campaignWorkspaceId === LOCAL_WORKSPACE_ID,
+      campaignAccess: resolved,
+    };
+  } catch (error) {
+    if (baseAccess.allowFileFallback) {
+      return baseAccess;
+    }
     return internalFailure(error);
   }
 }

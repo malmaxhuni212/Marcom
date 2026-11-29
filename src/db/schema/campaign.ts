@@ -15,7 +15,7 @@ import {
   uuid,
   varchar,
 } from 'drizzle-orm/pg-core';
-import { workspaceMemberships, workspaces } from './identity';
+import { users, workspaceMemberships, workspaces } from './identity';
 
 type JsonObject = Record<string, unknown>;
 
@@ -300,6 +300,83 @@ export const messageTemplateVersions = pgTable(
     check(
       'message_template_versions_status_check',
       sql`${table.status} in ('draft', 'approved', 'superseded', 'rejected')`,
+    ),
+  ],
+);
+
+export const campaignMemberships = pgTable(
+  'campaign_memberships',
+  {
+    id: uuid('id').primaryKey(),
+    campaignId: uuid('campaign_id').notNull(),
+    workspaceId: uuid('workspace_id').notNull(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: varchar('role', { length: 24 }).notNull(),
+    status: varchar('status', { length: 24 }).notNull().default('active'),
+    invitedByUserId: uuid('invited_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('campaign_memberships_campaign_user_unique').on(table.campaignId, table.userId),
+    index('campaign_memberships_user_status_idx').on(table.userId, table.status),
+    index('campaign_memberships_campaign_status_idx').on(table.campaignId, table.status),
+    foreignKey({
+      name: 'campaign_memberships_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }).onDelete('cascade'),
+    check(
+      'campaign_memberships_role_check',
+      sql`${table.role} in ('owner', 'editor', 'viewer')`,
+    ),
+    check(
+      'campaign_memberships_status_check',
+      sql`${table.status} in ('active', 'removed')`,
+    ),
+  ],
+);
+
+export const campaignInvitations = pgTable(
+  'campaign_invitations',
+  {
+    id: uuid('id').primaryKey(),
+    campaignId: uuid('campaign_id').notNull(),
+    workspaceId: uuid('workspace_id').notNull(),
+    invitedByUserId: uuid('invited_by_user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    emailNormalized: varchar('email_normalized', { length: 320 }),
+    role: varchar('role', { length: 24 }).notNull(),
+    tokenHash: char('token_hash', { length: 64 }).notNull(),
+    maxUses: integer('max_uses').notNull().default(1),
+    useCount: integer('use_count').notNull().default(0),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('campaign_invitations_token_hash_unique').on(table.tokenHash),
+    index('campaign_invitations_campaign_active_idx')
+      .on(table.campaignId, table.expiresAt)
+      .where(sql`${table.revokedAt} is null`),
+    foreignKey({
+      name: 'campaign_invitations_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }).onDelete('cascade'),
+    check(
+      'campaign_invitations_role_check',
+      sql`${table.role} in ('owner', 'editor', 'viewer')`,
+    ),
+    check(
+      'campaign_invitations_uses_check',
+      sql`${table.maxUses} >= 1 and ${table.useCount} >= 0 and ${table.useCount} <= ${table.maxUses}`,
     ),
   ],
 );

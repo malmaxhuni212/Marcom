@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { readSourceFile, readSourceMeta } from '@/marcom/ingestion/source-store';
 import { authorizeApiRequest } from '@/auth/access';
+import { resolveSourceFileActorAccess } from '@/auth/campaign-sharing';
+import { isDatabaseConfigured } from '@/db/env';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -19,16 +21,23 @@ export async function GET(req: Request, context: RouteContext) {
   }
   const url = new URL(req.url);
 
+  const fileActor = isDatabaseConfigured()
+    ? await resolveSourceFileActorAccess(access.actor, id)
+    : access.actor;
+  if (!fileActor) {
+    return NextResponse.json({ error: 'Source file not found' }, { status: 404 });
+  }
+
   // If metadata only is requested:
   if (url.searchParams.get('info') === 'true' || url.searchParams.get('meta') === 'true') {
-    const meta = await readSourceMeta(access.actor, id);
+    const meta = await readSourceMeta(fileActor, id);
     if (!meta) {
       return NextResponse.json({ error: 'Source file not found' }, { status: 404 });
     }
     return NextResponse.json({ success: true, meta });
   }
 
-  const result = await readSourceFile(access.actor, id);
+  const result = await readSourceFile(fileActor, id);
   if (!result) {
     return NextResponse.json({ error: 'Source file not found' }, { status: 404 });
   }

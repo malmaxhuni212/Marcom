@@ -7,6 +7,7 @@ import type { Project } from '@/types';
 import BriefIntakeModal from '@/components/ui/BriefIntakeModal';
 import NotificationBell from '@/components/layout/NotificationBell';
 import ResearchDialog from './ResearchDialog';
+import ShareProjectModal from './ShareProjectModal';
 import { useWorkspace, WorkspaceProvider } from './WorkspaceContext';
 import { Icon, ProjectArt, Spinner, btnSecondary } from './ui';
 import PlatformWorkflowVisualizer from './PlatformWorkflowVisualizer';
@@ -23,218 +24,17 @@ const SECONDARY_NAV = [
   { href: '/settings', label: 'Settings', icon: 'settings' as const },
 ];
 
-function SpaceSwitcher({ onNavigate }: { onNavigate: () => void }) {
-  const {
-    isGuest,
-    workspaceId,
-    workspaceName,
-    workspaceKind,
-    userRole,
-    workspaces,
-    switchWorkspace,
-    createSharedWorkspace,
-  } = useWorkspace();
-  const [open, setOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = (event: MouseEvent) => {
-      if (ref.current && !ref.current.contains(event.target as Node)) {
-        setOpen(false);
-        setCreating(false);
-        setErr(null);
-      }
-    };
-    document.addEventListener('mousedown', close);
-    return () => document.removeEventListener('mousedown', close);
-  }, [open]);
-
-  if (isGuest) return null;
-
-  const handleSwitch = async (targetId: string) => {
-    if (targetId === workspaceId || busyId) {
-      setOpen(false);
-      return;
-    }
-    setBusyId(targetId);
-    setErr(null);
-    try {
-      await switchWorkspace(targetId);
-      setOpen(false);
-      onNavigate();
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Could not switch workspace.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleCreate = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim() || busyId) return;
-    setBusyId('create');
-    setErr(null);
-    try {
-      await createSharedWorkspace(newName.trim());
-      setNewName('');
-      setCreating(false);
-      setOpen(false);
-      onNavigate();
-    } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Could not create workspace.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        aria-label="Switch workspace"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
-          open
-            ? 'border-[#3B3577] bg-[#191829]'
-            : 'border-[#22262E] bg-[#11141B] hover:border-[#343B48] hover:bg-[#151820]'
-        }`}
-      >
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex items-center gap-1.5">
-            <span
-              className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${
-                workspaceKind === 'personal' ? 'bg-[#5ED3DF]' : 'bg-[#B1A6FF]'
-              }`}
-            />
-            <span className="truncate text-xs font-semibold text-[#F1F2F4]">
-              {workspaceName || (workspaceKind === 'personal' ? 'Personal Workspace' : 'Shared Space')}
-            </span>
-          </span>
-          <span className="truncate pl-3 text-[10.5px] text-[#8A909C]">
-            {workspaceKind === 'personal' ? 'Personal space' : `Shared space · ${userRole || 'owner'}`}
-          </span>
-        </span>
-        <Icon name="updown" size={13} className="shrink-0 text-[#8A909C]" />
-      </button>
-
-      {open && (
-        <section
-          role="dialog"
-          aria-label="Workspaces"
-          className="absolute left-0 top-[calc(100%+6px)] z-[85] w-[284px] rounded-2xl border border-[#2E333D] bg-[#151820] p-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.8)]"
-        >
-          <div className="flex items-center justify-between px-2 pb-2 pt-1">
-            <span className="text-[11px] font-bold uppercase tracking-[0.1em] text-[#8A909C]">
-              Switch Space
-            </span>
-            {workspaceKind === 'shared' && (
-              <Link
-                href="/settings"
-                onClick={() => {
-                  setOpen(false);
-                  onNavigate();
-                }}
-                className="text-[11px] font-semibold text-[#5ED3DF] no-underline hover:underline"
-              >
-                Team &amp; Access →
-              </Link>
-            )}
-          </div>
-
-          {err && (
-            <p role="alert" className="mx-1 mb-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-200">
-              {err}
-            </p>
-          )}
-
-          <ul className="m-0 flex max-h-[240px] list-none flex-col gap-1 overflow-y-auto p-0">
-            {workspaces.map((ws) => (
-              <li key={ws.id}>
-                <button
-                  type="button"
-                  disabled={Boolean(busyId)}
-                  onClick={() => void handleSwitch(ws.id)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition ${
-                    ws.isActive
-                      ? 'border-[#2E6B75] bg-[#112A32]'
-                      : 'border-transparent bg-[#111318] hover:border-[#2A2F39] hover:bg-[#1A1E26]'
-                  }`}
-                >
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-xs font-semibold text-[#F1F2F4]">
-                      {ws.name}
-                    </span>
-                    <span className="text-[10.5px] text-[#8A909C]">
-                      {ws.kind === 'personal'
-                        ? 'Personal'
-                        : `Shared · ${ws.role} · ${ws.memberCount} ${ws.memberCount === 1 ? 'member' : 'members'}`}
-                    </span>
-                  </span>
-                  {ws.isActive && <Icon name="check" size={14} stroke={2.5} className="shrink-0 text-[#5ED3DF]" />}
-                </button>
-              </li>
-            ))}
-          </ul>
-
-          <div className="mt-2 border-t border-[#22262E] pt-2">
-            {creating ? (
-              <form onSubmit={handleCreate} className="flex flex-col gap-2 px-1">
-                <input
-                  type="text"
-                  autoFocus
-                  required
-                  minLength={2}
-                  maxLength={120}
-                  placeholder="e.g. Lunim Marketing Team"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  className="h-8 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2.5 text-xs text-[#F1F2F4] outline-none focus:border-[#5ED3DF]"
-                />
-                <div className="flex items-center justify-end gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCreating(false);
-                      setErr(null);
-                    }}
-                    className="h-7 rounded-lg px-2.5 text-[11px] font-semibold text-[#A7ADB8] hover:text-[#F1F2F4]"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busyId === 'create'}
-                    className="h-7 rounded-lg bg-[#5ED3DF] px-3 text-[11px] font-bold text-[#0E1014] hover:bg-[#74DEE9] disabled:opacity-60"
-                  >
-                    {busyId === 'create' ? 'Creating…' : 'Create'}
-                  </button>
-                </div>
-              </form>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setCreating(true)}
-                className="flex h-8 w-full items-center justify-center gap-1.5 rounded-xl border border-[#2A2F39] bg-[#111318] text-xs font-semibold text-[#C9CDD4] transition hover:border-[#3B3577] hover:bg-[#191829] hover:text-[#F1F2F4]"
-              >
-                <Icon name="plus" size={13} stroke={2.5} />
-                Create Shared Workspace
-              </button>
-            )}
-          </div>
-        </section>
-      )}
-    </div>
-  );
-}
-
 function ProjectSwitcher({ onNavigate }: { onNavigate: () => void }) {
-  const { projects, activeProject, bundle, setActiveId, openNewProject, deleteProject, isGuest, capabilities } = useWorkspace();
+  const {
+    projects,
+    activeProject,
+    bundle,
+    setActiveId,
+    openNewProject,
+    openShareProject,
+    deleteProject,
+    isGuest,
+  } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [projectToDelete, setProjectToDelete] = useState<Project | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -255,6 +55,113 @@ function ProjectSwitcher({ onNavigate }: { onNavigate: () => void }) {
     ? Math.max(bundle.summary?.shortlisted ?? 0, bundle.drafts?.length ?? 0)
     : (activeProject?.qualifiedCount ?? 0);
 
+  const personalProjects = projects.filter((p) => !p.isShared);
+  const sharedProjects = projects.filter((p) => Boolean(p.isShared));
+  const showSections = !isGuest && sharedProjects.length > 0;
+
+  const renderProjectRow = (project: Project) => {
+    const current = project.id === activeProject?.id;
+    const stage = project.reviewCount > 0 ? 4 : project.prospectsCurrent > 0 ? 3 : 2;
+    const isOwner = isGuest || (project.role ?? 'owner') === 'owner';
+    const canQuickShare = !isGuest && isOwner;
+    const roleLabel =
+      project.role && project.role !== 'owner'
+        ? project.role === 'editor'
+          ? 'Editor'
+          : 'Viewer'
+        : null;
+
+    return (
+      <li key={project.id} className="group relative">
+        <button
+          type="button"
+          aria-current={current}
+          onClick={() => {
+            setActiveId(project.id);
+            setOpen(false);
+            onNavigate();
+          }}
+          className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 text-left transition ${
+            canQuickShare ? 'pr-[68px]' : isOwner ? 'pr-9' : 'pr-3'
+          } ${
+            current
+              ? 'border-[#2E6B75] bg-[#112A32]'
+              : 'border-transparent bg-[#111318] hover:border-[#2A2F39] hover:bg-[#1A1E26]'
+          }`}
+        >
+          <ProjectArt seed={project.id} size={36} radius={10} />
+          <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <span className="flex items-center justify-between gap-1.5">
+              <span className="truncate text-[13.5px] font-semibold text-[#F1F2F4]">
+                {project.name}
+              </span>
+              {current && <Icon name="check" size={14} stroke={2.5} className="shrink-0 text-[#5ED3DF]" />}
+            </span>
+            <span className="grid grid-cols-4 gap-1">
+              {[0, 1, 2, 3].map((step) => (
+                <span
+                  key={step}
+                  className="h-[3px] rounded-sm"
+                  style={{ background: step < stage ? '#5ED3DF' : current ? '#23434B' : '#252A34' }}
+                />
+              ))}
+            </span>
+            <span className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] ${current ? 'text-[#B5D9DE]' : 'text-[#9BA1AE]'}`}>
+              <span className="font-semibold text-[#F2C36B]">{project.reviewCount} to review</span>
+              <span>·</span>
+              <span>{project.qualifiedCount} personalized</span>
+              {project.isShared && (
+                <>
+                  <span>·</span>
+                  <span className="font-semibold text-[#CFC8FF]">
+                    {roleLabel ? roleLabel : `${project.memberCount ?? 2} members`}
+                  </span>
+                </>
+              )}
+            </span>
+          </span>
+        </button>
+
+        {(canQuickShare || isOwner) && (
+          <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5">
+            {canQuickShare && (
+              <button
+                type="button"
+                title={`Share or invite to "${project.name}"`}
+                aria-label={`Invite users to "${project.name}"`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setOpen(false);
+                  openShareProject(project);
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#8A909C] transition-all hover:bg-[#12313A] hover:text-[#5ED3DF] focus:bg-[#12313A] focus:text-[#5ED3DF]"
+              >
+                <Icon name="userPlus" size={14} stroke={2} />
+              </button>
+            )}
+            {isOwner && (
+              <button
+                type="button"
+                title={`Delete "${project.name}"`}
+                aria-label={`Delete "${project.name}"`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setDeleteError(null);
+                  setProjectToDelete(project);
+                }}
+                className="flex h-7 w-7 items-center justify-center rounded-lg text-[#8A909C] transition-all hover:bg-red-500/15 hover:text-[#F28B82] focus:bg-red-500/15 focus:text-[#F28B82]"
+              >
+                <Icon name="trash" size={14} stroke={2} />
+              </button>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
+
   return (
     <div ref={ref} className="relative">
       <button
@@ -274,11 +181,17 @@ function ProjectSwitcher({ onNavigate }: { onNavigate: () => void }) {
           <span className="h-[38px] w-[38px] shrink-0 rounded-[11px] bg-[#1F232B]" />
         )}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13.5px] font-semibold text-[#F1F2F4]">
-            {activeProject?.name ?? 'No project yet'}
+          <span className="flex items-center gap-1.5">
+            <span className="truncate text-[13.5px] font-semibold text-[#F1F2F4]">
+              {activeProject?.name ?? 'No project yet'}
+            </span>
           </span>
-          <span className="truncate text-[11.5px] text-[#9BA1AE]">
-            {activeProject ? `${reviewCount} to review · ${personalizedCount} personalized` : 'Create one to begin'}
+          <span className="truncate text-[11px] text-[#9BA1AE]">
+            {activeProject
+              ? !isGuest && activeProject.isShared
+                ? `Shared · ${activeProject.memberCount ?? 2} · ${reviewCount} to review`
+                : `${reviewCount} to review · ${personalizedCount} personalized`
+              : 'Create one to begin'}
           </span>
         </span>
         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#1C2029] text-[#A7ADB8]">
@@ -290,95 +203,56 @@ function ProjectSwitcher({ onNavigate }: { onNavigate: () => void }) {
         <section
           role="dialog"
           aria-label="Projects"
-          className="absolute left-0 top-[calc(100%+8px)] z-[80] w-[284px] rounded-2xl border border-[#2E333D] bg-[#151820] p-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.75)]"
+          className="absolute left-0 top-[calc(100%+8px)] z-[80] w-[304px] rounded-2xl border border-[#2E333D] bg-[#151820] p-2.5 shadow-[0_24px_60px_rgba(0,0,0,0.75)]"
         >
           <div className="flex items-center justify-between pl-2 pr-0 pb-2.5 pt-1">
             <h2 className="m-0 text-xs font-bold uppercase tracking-[0.1em] text-[#8A909C]">
               {isGuest ? 'Guest Projects' : 'Projects'} · {projects.length}
             </h2>
-            {capabilities.canEdit && (
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  openNewProject();
-                  onNavigate();
-                }}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#5ED3DF] px-3 text-xs font-bold text-[#0E1014] shadow-[0_2px_10px_rgba(94,211,223,0.25)] transition hover:bg-[#74DEE9] whitespace-nowrap shrink-0"
-              >
-                <Icon name="plus" size={13} stroke={2.6} /> New project
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                openNewProject();
+                onNavigate();
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#5ED3DF] px-3 text-xs font-bold text-[#0E1014] shadow-[0_2px_10px_rgba(94,211,223,0.25)] transition hover:bg-[#74DEE9] whitespace-nowrap shrink-0"
+            >
+              <Icon name="plus" size={13} stroke={2.6} /> New project
+            </button>
           </div>
-          <ul className="m-0 flex max-h-[340px] list-none flex-col gap-1.5 overflow-y-auto p-0">
-            {projects.length === 0 ? (
-              <li className="p-4 text-center text-xs text-[#8A909C]">No campaigns found</li>
-            ) : (
-              projects.map((project) => {
-                const current = project.id === activeProject?.id;
-                const stage = project.reviewCount > 0 ? 4 : project.prospectsCurrent > 0 ? 3 : 2;
-                return (
-                  <li key={project.id} className="group relative">
-                    <button
-                      type="button"
-                      aria-current={current}
-                      onClick={() => {
-                        setActiveId(project.id);
-                        setOpen(false);
-                        onNavigate();
-                      }}
-                      className={`flex w-full items-start gap-2.5 rounded-xl border p-2.5 pr-9 text-left transition ${
-                        current
-                          ? 'border-[#2E6B75] bg-[#112A32]'
-                          : 'border-transparent bg-[#111318] hover:border-[#2A2F39] hover:bg-[#1A1E26]'
-                      }`}
-                    >
-                      <ProjectArt seed={project.id} size={36} radius={10} />
-                      <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-                        <span className="flex items-center justify-between gap-1.5">
-                          <span className="truncate text-[13.5px] font-semibold text-[#F1F2F4]">
-                            {project.name}
-                          </span>
-                          {current && <Icon name="check" size={15} stroke={2.5} className="shrink-0 text-[#5ED3DF]" />}
-                        </span>
-                        <span className="grid grid-cols-4 gap-1">
-                          {[0, 1, 2, 3].map((step) => (
-                            <span
-                              key={step}
-                              className="h-[3px] rounded-sm"
-                              style={{ background: step < stage ? '#5ED3DF' : current ? '#23434B' : '#252A34' }}
-                            />
-                          ))}
-                        </span>
-                        <span className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] ${current ? 'text-[#B5D9DE]' : 'text-[#9BA1AE]'}`}>
-                          <span className="font-semibold text-[#F2C36B]">{project.reviewCount} to review</span>
-                          <span>·</span>
-                          <span>{project.qualifiedCount} personalized</span>
-                        </span>
-                      </span>
-                    </button>
 
-                    {capabilities.canDeleteCampaign && (
-                      <button
-                        type="button"
-                        title={`Delete "${project.name}"`}
-                        aria-label={`Delete "${project.name}"`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          e.preventDefault();
-                          setDeleteError(null);
-                          setProjectToDelete(project);
-                        }}
-                        className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-lg text-[#8A909C] transition-all hover:bg-red-500/15 hover:text-[#F28B82] focus:bg-red-500/15 focus:text-[#F28B82]"
-                      >
-                        <Icon name="trash" size={14} stroke={2} />
-                      </button>
-                    )}
-                  </li>
-                );
-              })
-            )}
-          </ul>
+          {projects.length === 0 ? (
+            <div className="p-4 text-center text-xs text-[#8A909C]">No campaigns found</div>
+          ) : showSections ? (
+            <div className="flex max-h-[380px] flex-col gap-3 overflow-y-auto pr-0.5">
+              {sharedProjects.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center gap-1.5 px-2 text-[10px] font-bold uppercase tracking-[0.12em] text-[#B1A6FF]">
+                    <Icon name="users" size={11} />
+                    Shared ({sharedProjects.length})
+                  </div>
+                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                    {sharedProjects.map(renderProjectRow)}
+                  </ul>
+                </div>
+              )}
+              {personalProjects.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <div className="px-2 text-[10px] font-bold uppercase tracking-[0.12em] text-[#8A909C]">
+                    Personal ({personalProjects.length})
+                  </div>
+                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                    {personalProjects.map(renderProjectRow)}
+                  </ul>
+                </div>
+              )}
+            </div>
+          ) : (
+            <ul className="m-0 flex max-h-[340px] list-none flex-col gap-1.5 overflow-y-auto p-0">
+              {projects.map(renderProjectRow)}
+            </ul>
+          )}
         </section>
       )}
 
@@ -495,21 +369,18 @@ function SidebarNav({ onNavigate }: { onNavigate: () => void }) {
       </div>
 
       <div className="flex flex-col gap-2">
-        <SpaceSwitcher onNavigate={onNavigate} />
         <ProjectSwitcher onNavigate={onNavigate} />
-        {capabilities.canEdit && (
-          <button
-            type="button"
-            onClick={() => {
-              openNewProject();
-              onNavigate();
-            }}
-            className="flex h-9.5 w-full items-center justify-center gap-2 rounded-xl border border-[#2E6B75] bg-[#12313A] px-3 text-[13px] font-semibold text-[#9BE6EE] transition hover:border-[#5ED3DF] hover:bg-[#173D48] hover:text-[#F1F2F4]"
-          >
-            <Icon name="plus" size={14} stroke={2.5} />
-            New project
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            openNewProject();
+            onNavigate();
+          }}
+          className="flex h-9.5 w-full items-center justify-center gap-2 rounded-xl border border-[#2E6B75] bg-[#12313A] px-3 text-[13px] font-semibold text-[#9BE6EE] transition hover:border-[#5ED3DF] hover:bg-[#173D48] hover:text-[#F1F2F4]"
+        >
+          <Icon name="plus" size={14} stroke={2.5} />
+          New project
+        </button>
       </div>
 
       <div className="flex flex-col gap-1">
@@ -872,7 +743,7 @@ function AccountMenu() {
           </div>
           <nav aria-label="Account" className="flex flex-col px-2 pb-2 pt-1.5">
             <Link href="/prospects?settings=1" onClick={() => setOpen(false)} className="flex h-10 items-center rounded-[10px] px-2.5 text-sm text-[#F1F2F4] no-underline hover:bg-[#1F232B]">Sender & outreach details</Link>
-            <Link href="/settings" onClick={() => setOpen(false)} className="flex h-10 items-center rounded-[10px] px-2.5 text-sm text-[#F1F2F4] no-underline hover:bg-[#1F232B]">Workspace settings</Link>
+            <Link href="/settings" onClick={() => setOpen(false)} className="flex h-10 items-center rounded-[10px] px-2.5 text-sm text-[#F1F2F4] no-underline hover:bg-[#1F232B]">Project settings</Link>
             <button type="button" onClick={() => void signOut()} className="flex h-10 items-center rounded-[10px] px-2.5 text-left text-sm text-[#F28B82] hover:bg-[#1C1517]">Sign out to Guest Mode</button>
           </nav>
         </section>
@@ -884,7 +755,14 @@ function AccountMenu() {
 function Topbar({ onMenu }: { onMenu: () => void }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { globalSearch, setGlobalSearch, isGuest, userRole } = useWorkspace();
+  const {
+    globalSearch,
+    setGlobalSearch,
+    isGuest,
+    activeProject,
+    activeProjectRole,
+    openShareProject,
+  } = useWorkspace();
   const [value, setValue] = useState(globalSearch);
 
   const submit = (event: FormEvent) => {
@@ -913,8 +791,33 @@ function Topbar({ onMenu }: { onMenu: () => void }) {
         />
       </form>
       <div className="ml-auto flex shrink-0 items-center gap-2 sm:gap-3">
-        {!isGuest && userRole === 'viewer' && (
-          <span className="hidden sm:inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
+        {!isGuest && activeProject && (
+          <button
+            type="button"
+            onClick={() => openShareProject(activeProject)}
+            title={
+              activeProjectRole === 'owner'
+                ? 'Share project & invite teammates'
+                : 'View project members'
+            }
+            className={`inline-flex h-[38px] sm:h-[40px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+              activeProjectRole === 'owner'
+                ? 'border-[#2E6B75] bg-[#12313A] text-[#9BE6EE] hover:border-[#5ED3DF] hover:bg-[#173D48] hover:text-white'
+                : 'border-[#3B3577] bg-[#26224A] text-[#CFC8FF] hover:border-[#5A52A8]'
+            }`}
+          >
+            <Icon name={activeProjectRole === 'owner' ? 'userPlus' : 'users'} size={14} />
+            <span className="hidden sm:inline">
+              {activeProjectRole === 'owner'
+                ? activeProject.isShared
+                  ? `Share · ${activeProject.memberCount ?? 2}`
+                  : 'Invite'
+                : `Shared · ${activeProject.memberCount ?? 2}`}
+            </span>
+          </button>
+        )}
+        {!isGuest && activeProjectRole === 'viewer' && (
+          <span className="hidden md:inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
             Read-only · Viewer
           </span>
         )}
@@ -989,7 +892,17 @@ function ResearchRunToast() {
 function ShellInner({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { newProjectOpen, closeNewProject, refreshProjects, setActiveId, researchDialog, bundle, isGuest } = useWorkspace();
+  const {
+    newProjectOpen,
+    closeNewProject,
+    refreshProjects,
+    setActiveId,
+    researchDialog,
+    shareModalProject,
+    closeShareProject,
+    bundle,
+    isGuest,
+  } = useWorkspace();
   const [mobileNav, setMobileNav] = useState(false);
 
   return (
@@ -1054,6 +967,9 @@ function ShellInner({ children }: { children: ReactNode }) {
         }}
       />
       {researchDialog.open && bundle && <ResearchDialog key={researchDialog.targetId ?? 'any'} />}
+      {shareModalProject && (
+        <ShareProjectModal project={shareModalProject} onClose={closeShareProject} />
+      )}
       <ResearchRunToast />
     </div>
   );

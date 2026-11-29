@@ -5,6 +5,7 @@ import { StructuredBriefSchema } from '@/marcom/schemas/structured-brief';
 import { validateResearchReadyConfiguration } from '@/marcom/validation/campaign-configuration';
 import { isDatabaseConfigured } from '@/db/env';
 import { authorizeApiRequest } from '@/auth/access';
+import { resolveCreateCampaignActor } from '@/auth/campaign-sharing';
 import {
   CampaignCommandInProgressError,
   CampaignIdempotencyConflictError,
@@ -38,9 +39,12 @@ const CreateProjectSchema = z
   });
 
 export async function POST(req: Request) {
-  const access = await authorizeApiRequest(req, { permission: 'campaign:write' });
+  const access = await authorizeApiRequest(req);
   if (!access.ok) return access.response;
   try {
+    const createActor = isDatabaseConfigured()
+      ? await resolveCreateCampaignActor(access.actor)
+      : access.actor;
     const idempotencyKey = req.headers.get('idempotency-key')?.trim();
     if (!idempotencyKey || idempotencyKey.length > 200) {
       return NextResponse.json(
@@ -67,7 +71,7 @@ export async function POST(req: Request) {
     let newProject;
     if (isDatabaseConfigured()) {
       try {
-        newProject = await createCampaign(access.actor, {
+        newProject = await createCampaign(createActor, {
           structuredBrief: sb,
           originalBrief: original_brief,
           sourceType: source_type,

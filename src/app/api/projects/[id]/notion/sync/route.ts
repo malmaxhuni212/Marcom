@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { authorizeApiRequest } from '@/auth/access';
+import { authorizeCampaignRequest } from '@/auth/access';
 import { isDatabaseConfigured } from '@/db/env';
 import type { ActorContext } from '@/db/local-actor';
 import {
@@ -249,10 +249,9 @@ async function persistReconciledNotionChanges(
 }
 
 export async function GET(req: Request, context: RouteContext) {
-  const access = await authorizeApiRequest(req, { allowGuest: true });
-  if (!access.ok) return access.response;
-
   const { id } = await context.params;
+  const access = await authorizeCampaignRequest(req, id, { allowGuest: true });
+  if (!access.ok) return access.response;
 
   try {
     const connection = await getProjectNotionConnection(id, req);
@@ -340,10 +339,9 @@ export async function GET(req: Request, context: RouteContext) {
 }
 
 export async function POST(req: Request, context: RouteContext) {
-  const access = await authorizeApiRequest(req, { allowGuest: true, permission: 'notion:sync' });
-  if (!access.ok) return access.response;
-
   const { id } = await context.params;
+  const access = await authorizeCampaignRequest(req, id, { allowGuest: true, permission: 'notion:sync' });
+  if (!access.ok) return access.response;
 
   try {
     const connection = await getProjectNotionConnection(id, req);

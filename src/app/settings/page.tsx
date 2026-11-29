@@ -45,11 +45,9 @@ function SettingsContent() {
         <div className="flex flex-col gap-1">
           <h1 className={`${serif} m-0 text-[32px]`}>Settings</h1>
           <p className="m-0 text-sm text-[#A7ADB8]">
-            {workspaceKind === 'shared'
-              ? `Team access and campaign configuration for ${workspaceName || 'your shared workspace'}.`
-              : bundle
-                ? `Sender details and campaign configuration for ${bundle.project.name}.`
-                : 'Workspace and campaign configuration.'}
+            {bundle
+              ? `Sharing, sender details, and campaign configuration for ${bundle.project.name}.`
+              : 'Project sharing and campaign configuration.'}
           </p>
         </div>
         {bundle && capabilities.canEdit && (
@@ -129,7 +127,7 @@ function SettingsContent() {
           ) : (
             <section className={`${card} flex flex-col gap-2 p-5 text-xs text-[#8A909C]`}>
               <span className="font-semibold text-[#C9CDD4]">Campaign deletion restricted</span>
-              <span>Only workspace owners can permanently delete or archive shared campaigns.</span>
+              <span>Only project owners can permanently delete or archive shared campaigns.</span>
             </section>
           )}
 

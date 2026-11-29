@@ -13,6 +13,8 @@ import {
   hashInvitationToken,
   maskEmailHint,
 } from './workspaces';
+import { resolveCreateCampaignActor } from './campaign-sharing';
+import { LOCAL_MEMBERSHIP_ID, LOCAL_USER_ID, LOCAL_WORKSPACE_ID } from '@/db/local-actor';
 
 const TEST_SECRET = 'test-auth-secret-with-at-least-32-bytes';
 
@@ -91,4 +93,24 @@ test('Workspace invitation tokens hash deterministically with domain separation 
   assert.match(hashA, /^[a-f0-9]{64}$/);
   assert.notEqual(hashA, hashInvitationToken(TEST_SECRET, `${token}-other`));
   assert.equal(maskEmailHint('alex.morgan@company.com'), 'al***@company.com');
+});
+
+test('Legacy Shared Team Pilot actor (LOCAL_WORKSPACE_ID) stays untouched when creating projects', async () => {
+  const pilotActor = {
+    workspaceId: LOCAL_WORKSPACE_ID,
+    userId: LOCAL_USER_ID,
+    membershipId: LOCAL_MEMBERSHIP_ID,
+    role: 'owner' as const,
+    workspaceKind: 'shared' as const,
+    workspaceName: 'MARCOM Shared Pilot',
+  };
+
+  // resolveCreateCampaignActor returns pilotActor directly without touching DB or rerouting workspaceId
+  const resolved = await resolveCreateCampaignActor(pilotActor, {} as never);
+  assert.equal(resolved.workspaceId, LOCAL_WORKSPACE_ID);
+  assert.equal(resolved.membershipId, LOCAL_MEMBERSHIP_ID);
+  assert.equal(resolved.role, 'owner');
+  assert.equal(hasActorPermission(resolved, 'campaign:write'), true);
+  assert.equal(hasActorPermission(resolved, 'campaign:delete'), true);
+  assert.equal(hasActorPermission(resolved, 'workspace:manage_members'), true);
 });

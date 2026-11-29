@@ -65,15 +65,15 @@ export function hasActorPermission(
 export function permissionDeniedDetail(permission: WorkspacePermission): string {
   switch (permission) {
     case 'campaign:delete':
-      return 'Only a workspace owner can delete or archive campaigns.';
+      return 'Only a project owner can delete or archive campaigns.';
     case 'workspace:manage_members':
-      return 'Only a workspace owner can manage workspace members and invitations.';
+      return 'Only a project owner can manage members and invitations.';
     case 'workspace:manage_settings':
-      return 'Only a workspace owner can modify or delete this workspace.';
+      return 'Only a project owner can modify or delete this workspace.';
     case 'notion:manage':
-      return 'Only a workspace owner can connect or disconnect Notion for this workspace.';
+      return 'Only an owner can connect or disconnect Notion.';
     default:
-      return 'Your role in this workspace does not have permission to perform this action.';
+      return 'Your role on this project does not have permission to perform this action.';
   }
 }
 

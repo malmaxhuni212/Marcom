@@ -27,7 +27,7 @@ test('AUTH-003 every product API handler invokes the shared access gate', () => 
 
     const source = readFileSync(file, 'utf8');
     const handlerCount = [...source.matchAll(/export async function (?:GET|POST|PUT|PATCH|DELETE)\s*\(/g)].length;
-    const gateCount = [...source.matchAll(/await authorizeApiRequest\(/g)].length;
+    const gateCount = [...source.matchAll(/await authorize(?:Api|Campaign)Request\(/g)].length;
     if (handlerCount === 0 || gateCount !== handlerCount) {
       failures.push(`${name}: ${gateCount} access checks for ${handlerCount} handlers`);
     }

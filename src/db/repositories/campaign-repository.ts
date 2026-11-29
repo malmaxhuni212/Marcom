@@ -13,6 +13,8 @@ import {
 } from '../schema';
 import { STRUCTURED_BRIEF_VERSION, StructuredBriefSchema, type StructuredBrief } from '@/marcom/schemas/structured-brief';
 import type { ProjectMemory } from '@/marcom/memory/types';
+import { listAccessibleCampaignRows } from '@/auth/campaign-sharing';
+import type { WorkspaceRole } from '../local-actor';
 
 type CampaignRow = typeof campaigns.$inferSelect;
 type ConfigurationRow = typeof campaignConfigVersions.$inferSelect;
@@ -190,6 +192,28 @@ function toProjectMemory(campaign: CampaignRow, config: ConfigurationRow | null)
     configuration_revision: config?.version ?? campaign.rowVersion,
     configuration_updated_at: (config?.updatedAt ?? config?.createdAt ?? campaign.createdAt).toISOString(),
   };
+}
+
+export interface AccessibleCampaignItem {
+  project: ProjectMemory;
+  ownerWorkspaceId: string;
+  role: WorkspaceRole;
+  isShared: boolean;
+  memberCount: number;
+}
+
+export async function listAccessibleCampaigns(
+  actor: ActorContext,
+  database: MarcomDatabase = getDatabase(),
+): Promise<AccessibleCampaignItem[]> {
+  const rows = await listAccessibleCampaignRows(actor, database);
+  return rows.map((row) => ({
+    project: toProjectMemory(row.campaign, row.config),
+    ownerWorkspaceId: row.ownerWorkspaceId,
+    role: row.role,
+    isShared: row.isShared,
+    memberCount: row.memberCount,
+  }));
 }
 
 export async function listCampaigns(

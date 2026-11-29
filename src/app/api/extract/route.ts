@@ -4,6 +4,8 @@ import { extractPdfText, IngestionError, MAX_PDF_BYTES } from '@/marcom/ingestio
 import { assessTextQuality, normaliseBriefText } from '@/marcom/ingestion/normalize';
 import { saveSourceFile } from '@/marcom/ingestion/source-store';
 import { authorizeApiRequest } from '@/auth/access';
+import { resolveCreateCampaignActor } from '@/auth/campaign-sharing';
+import { isDatabaseConfigured } from '@/db/env';
 import { setGuestCookie } from '@/auth/guest';
 
 // pdf.js and mammoth need the Node.js runtime (Buffer, fs).
@@ -186,8 +188,12 @@ export async function POST(req: Request) {
       return withGuestCookie(NextResponse.json(body));
     }
 
+    const uploadActor = isDatabaseConfigured()
+      ? await resolveCreateCampaignActor(access.actor)
+      : access.actor;
+
     const stored = await saveSourceFile(buffer, file.name, {
-      actor: access.actor,
+      actor: uploadActor,
       declaredMimeType: file.type || undefined,
       detectedMimeType,
     });

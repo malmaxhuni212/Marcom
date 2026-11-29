@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { after, NextResponse } from 'next/server';
-import { authorizeApiRequest } from '@/auth/access';
+import { authorizeCampaignRequest } from '@/auth/access';
 import {
   enqueueResearchRun,
   findDuplicate,
@@ -71,9 +71,9 @@ async function dispatchResearchJob(request: Request, jobId: string): Promise<voi
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
-  const access = await authorizeApiRequest(request, { permission: 'research:write' });
-  if (!access.ok) return access.response;
   const { id: campaignId } = await params;
+  const access = await authorizeCampaignRequest(request, campaignId, { permission: 'research:write' });
+  if (!access.ok) return access.response;
   const body = await request.json().catch(() => ({}));
   const count = Number(body.count);
   const targetId = typeof body.target_id === 'string' ? body.target_id.trim() : '';
@@ -303,9 +303,9 @@ export async function POST(request: Request, { params }: RouteContext) {
 }
 
 export async function GET(request: Request, { params }: RouteContext) {
-  const access = await authorizeApiRequest(request);
-  if (!access.ok) return access.response;
   const { id: campaignId } = await params;
+  const access = await authorizeCampaignRequest(request, campaignId);
+  if (!access.ok) return access.response;
   const taskId = new URL(request.url).searchParams.get('taskId');
   if (!taskId) {
     return NextResponse.json({ error: 'taskId required' }, { status: 400 });
@@ -345,9 +345,9 @@ export async function GET(request: Request, { params }: RouteContext) {
 }
 
 export async function DELETE(request: Request, { params }: RouteContext) {
-  const access = await authorizeApiRequest(request, { permission: 'research:write' });
-  if (!access.ok) return access.response;
   const { id: campaignId } = await params;
+  const access = await authorizeCampaignRequest(request, campaignId, { permission: 'research:write' });
+  if (!access.ok) return access.response;
   const taskId = new URL(request.url).searchParams.get('taskId');
   if (!taskId) {
     return NextResponse.json({ error: 'taskId required' }, { status: 400 });

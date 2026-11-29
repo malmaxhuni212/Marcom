@@ -7,7 +7,10 @@ import { authenticatedFetch, setClientAccessMode } from '@/auth/client';
 
 interface InvitePreviewResponse {
   valid: boolean;
+  kind?: 'campaign' | 'workspace';
   reason?: string;
+  campaignId?: string;
+  campaignName?: string;
   workspaceName?: string;
   role?: 'owner' | 'editor' | 'viewer';
   invitedByName?: string;
@@ -56,21 +59,29 @@ export default function AcceptInvitePage() {
         `/api/v1/invitations/${encodeURIComponent(token)}`,
         { method: 'POST' },
       );
-      const data = (await response.json().catch(() => null)) as { detail?: string; error?: string } | null;
+      const data = (await response.json().catch(() => null)) as {
+        detail?: string;
+        error?: string;
+        campaignId?: string;
+      } | null;
       if (!response.ok) {
         setError(data?.detail || data?.error || 'Could not accept invitation.');
         return;
       }
       setClientAccessMode('team');
       try {
-        window.localStorage.removeItem('marcom_active_project');
+        if (data?.campaignId) {
+          window.localStorage.setItem('marcom_active_project', data.campaignId);
+        } else {
+          window.localStorage.removeItem('marcom_active_project');
+        }
       } catch {
         // Ignore storage error
       }
-      router.replace('/');
+      router.replace(data?.campaignId ? `/?project=${encodeURIComponent(data.campaignId)}` : '/');
       router.refresh();
     } catch {
-      setError('Could not complete joining the workspace. Please try again.');
+      setError('Could not complete joining. Please try again.');
     } finally {
       setAccepting(false);
     }
@@ -102,10 +113,10 @@ export default function AcceptInvitePage() {
           <div className="mt-5 space-y-5">
             <div>
               <span className="inline-flex items-center rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-cyan-200">
-                Shared Workspace Invitation
+                {preview.kind === 'campaign' ? 'Project Invitation' : 'Shared Workspace Invitation'}
               </span>
               <h1 className="mt-3 text-2xl font-semibold">
-                Join {preview.workspaceName}
+                Join {preview.campaignName || preview.workspaceName}
               </h1>
               <p className="mt-2 text-sm leading-6 text-white/65">
                 <span className="font-semibold text-white">{preview.invitedByName}</span> invited you
@@ -136,7 +147,9 @@ export default function AcceptInvitePage() {
                   onClick={() => void handleAccept()}
                   className="w-full rounded-xl bg-white px-4 py-3 text-sm font-semibold text-black transition hover:bg-cyan-100 disabled:opacity-60"
                 >
-                  {accepting ? 'Joining workspace…' : `Accept & Join ${preview.workspaceName}`}
+                  {accepting
+                    ? 'Joining…'
+                    : `Accept & Open ${preview.campaignName || preview.workspaceName}`}
                 </button>
               </div>
             ) : (

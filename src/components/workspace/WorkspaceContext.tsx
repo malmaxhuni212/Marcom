@@ -107,6 +107,9 @@ interface WorkspaceValue {
   researchDialog: { open: boolean; targetId?: string };
   openResearch: (targetId?: string) => void;
   closeResearch: () => void;
+  shareModalProject: Project | null;
+  openShareProject: (project?: Project) => void;
+  closeShareProject: () => void;
   // Guest & Team access state
   isGuest: boolean;
   userDisplayName: string;
@@ -114,6 +117,7 @@ interface WorkspaceValue {
   workspaceName: string | null;
   workspaceKind: 'personal' | 'shared' | null;
   userRole: WorkspaceRole | null;
+  activeProjectRole: WorkspaceRole;
   workspaces: WorkspaceSummary[];
   capabilities: WorkspaceCapabilities;
   refreshWorkspaces: () => Promise<WorkspaceSummary[]>;
@@ -197,6 +201,7 @@ function WorkspaceProviderRoot({
     open: boolean;
     targetId?: string;
   }>({ open: false });
+  const [shareModalProjectId, setShareModalProjectId] = useState<string | null>(null);
 
   const activeIdRef = useRef<string | null>(null);
   const bundleRef = useRef<ProjectBundle | null>(null);
@@ -955,13 +960,46 @@ function WorkspaceProviderRoot({
     [],
   );
 
+  const activeProject = useMemo(
+    () => projects.find((project) => project.id === activeId) ?? null,
+    [projects, activeId],
+  );
+
+  const activeProjectRole = useMemo<WorkspaceRole>(() => {
+    if (isGuest) return 'owner';
+    if (activeProject?.role) return activeProject.role;
+    return userRole ?? 'owner';
+  }, [isGuest, activeProject?.role, userRole]);
+
   const capabilities = useMemo<WorkspaceCapabilities>(
     () =>
       isGuest
         ? capabilitiesForRole('owner', 'personal')
-        : capabilitiesForRole(userRole, workspaceKind),
-    [isGuest, userRole, workspaceKind],
+        : capabilitiesForRole(activeProjectRole, activeProject ? 'shared' : workspaceKind),
+    [isGuest, activeProjectRole, activeProject, workspaceKind],
   );
+
+  const shareModalProject = useMemo(
+    () =>
+      shareModalProjectId
+        ? projects.find((project) => project.id === shareModalProjectId) ?? null
+        : null,
+    [projects, shareModalProjectId],
+  );
+
+  const openShareProject = useCallback(
+    (project?: Project) => {
+      const targetId = project?.id ?? activeIdRef.current;
+      if (targetId) {
+        setShareModalProjectId(targetId);
+      }
+    },
+    [],
+  );
+
+  const closeShareProject = useCallback(() => {
+    setShareModalProjectId(null);
+  }, []);
 
   const value = useMemo<WorkspaceValue>(
     () => ({
@@ -969,7 +1007,7 @@ function WorkspaceProviderRoot({
       projectsLoaded,
       projectsError,
       activeId,
-      activeProject: projects.find((project) => project.id === activeId) ?? null,
+      activeProject,
       setActiveId,
       deleteProject,
       bundle: bundle && bundle.projectId === activeId ? bundle : null,
@@ -996,12 +1034,16 @@ function WorkspaceProviderRoot({
       openResearch: (targetId?: string) =>
         setResearchDialog({ open: true, targetId }),
       closeResearch: () => setResearchDialog({ open: false }),
+      shareModalProject,
+      openShareProject,
+      closeShareProject,
       isGuest,
       userDisplayName,
       workspaceId,
       workspaceName,
       workspaceKind,
       userRole,
+      activeProjectRole,
       workspaces,
       capabilities,
       refreshWorkspaces,
@@ -1017,6 +1059,7 @@ function WorkspaceProviderRoot({
       projectsLoaded,
       projectsError,
       activeId,
+      activeProject,
       setActiveId,
       deleteProject,
       bundle,
@@ -1033,12 +1076,16 @@ function WorkspaceProviderRoot({
       globalSearch,
       newProjectOpen,
       researchDialog,
+      shareModalProject,
+      openShareProject,
+      closeShareProject,
       isGuest,
       userDisplayName,
       workspaceId,
       workspaceName,
       workspaceKind,
       userRole,
+      activeProjectRole,
       workspaces,
       capabilities,
       refreshWorkspaces,
