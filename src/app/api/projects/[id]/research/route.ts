@@ -141,7 +141,7 @@ export async function GET(req: Request, { params }: RouteCtx) {
  *   {"type":"error","error":"...","code":"duplicate|..."}
  */
 export async function POST(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'research:write' });
   if (!access.ok) return access.response;
   const { id: projectId } = await params;
   const body = await req.json().catch(() => ({}));
@@ -270,7 +270,7 @@ export async function POST(req: Request, { params }: RouteCtx) {
 
 /** Persist one human G3-style review decision. */
 export async function PATCH(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'research:write' });
   if (!access.ok) return access.response;
   const { id: projectId } = await params;
   const parsed = ReviewDecisionSchema.safeParse(await req.json());
@@ -356,7 +356,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
 }
 
 export async function DELETE(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'research:delete' });
   if (!access.ok) return access.response;
   const { id: projectId } = await params;
   const url = new URL(req.url);

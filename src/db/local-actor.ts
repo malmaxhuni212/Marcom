@@ -7,7 +7,7 @@ export const LOCAL_WORKSPACE_ID = '10000000-0000-4000-8000-000000000001';
 export const LOCAL_USER_ID = '10000000-0000-4000-8000-000000000002';
 export const LOCAL_MEMBERSHIP_ID = '10000000-0000-4000-8000-000000000003';
 
-export type WorkspaceRole = 'owner' | 'admin' | 'editor' | 'viewer';
+export type WorkspaceRole = 'owner' | 'editor' | 'viewer';
 export type WorkspaceKind = 'personal' | 'shared';
 
 export interface ActorContext {

@@ -126,7 +126,7 @@ export const workspaceMemberships = pgTable(
     index('workspace_memberships_workspace_status_idx').on(table.workspaceId, table.status),
     check(
       'workspace_memberships_role_check',
-      sql`${table.role} in ('owner', 'admin', 'editor', 'viewer')`,
+      sql`${table.role} in ('owner', 'editor', 'viewer')`,
     ),
     check(
       'workspace_memberships_status_check',
@@ -210,6 +210,44 @@ export const guestUsageQuotas = pgTable(
         and ${table.personalizationDayCount} <= 2
         and ${table.personalizationMonthCount} >= 0
         and ${table.personalizationMonthCount} <= 5`,
+    ),
+  ],
+);
+
+export const workspaceInvitations = pgTable(
+  'workspace_invitations',
+  {
+    id: uuid('id').primaryKey(),
+    workspaceId: uuid('workspace_id')
+      .notNull()
+      .references(() => workspaces.id, { onDelete: 'cascade' }),
+    invitedByMembershipId: uuid('invited_by_membership_id').notNull(),
+    emailNormalized: varchar('email_normalized', { length: 320 }),
+    role: varchar('role', { length: 24 }).notNull(),
+    tokenHash: char('token_hash', { length: 64 }).notNull(),
+    maxUses: integer('max_uses').notNull().default(1),
+    useCount: integer('use_count').notNull().default(0),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('workspace_invitations_token_hash_unique').on(table.tokenHash),
+    index('workspace_invitations_workspace_active_idx')
+      .on(table.workspaceId, table.expiresAt)
+      .where(sql`${table.revokedAt} is null`),
+    foreignKey({
+      name: 'workspace_invitations_invited_by_fk',
+      columns: [table.workspaceId, table.invitedByMembershipId],
+      foreignColumns: [workspaceMemberships.workspaceId, workspaceMemberships.id],
+    }).onDelete('cascade'),
+    check(
+      'workspace_invitations_role_check',
+      sql`${table.role} in ('owner', 'editor', 'viewer')`,
+    ),
+    check(
+      'workspace_invitations_uses_check',
+      sql`${table.maxUses} >= 1 and ${table.useCount} >= 0 and ${table.useCount} <= ${table.maxUses}`,
     ),
   ],
 );

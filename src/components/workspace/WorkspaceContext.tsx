@@ -26,6 +26,9 @@ import {
   subscribeGuestQuota,
 } from '@/auth/client';
 import type { PageAccessContext } from '@/auth/page-access';
+import { capabilitiesForRole, type WorkspaceCapabilities } from '@/auth/permissions';
+import type { WorkspaceSummary } from '@/auth/workspaces';
+import type { WorkspaceRole } from '@/db/local-actor';
 import type { GuestQuotaSnapshot } from '@/db/repositories/guest-quota-repository';
 import { clearAllGuestProjects } from '@/lib/guest-storage';
 import type { ProjectMemory } from '@/marcom/memory/types';
@@ -107,9 +110,15 @@ interface WorkspaceValue {
   // Guest & Team access state
   isGuest: boolean;
   userDisplayName: string;
+  workspaceId: string | null;
   workspaceName: string | null;
   workspaceKind: 'personal' | 'shared' | null;
-  userRole: 'owner' | 'admin' | 'editor' | 'viewer' | null;
+  userRole: WorkspaceRole | null;
+  workspaces: WorkspaceSummary[];
+  capabilities: WorkspaceCapabilities;
+  refreshWorkspaces: () => Promise<WorkspaceSummary[]>;
+  switchWorkspace: (targetWorkspaceId: string) => Promise<void>;
+  createSharedWorkspace: (name: string) => Promise<WorkspaceSummary>;
   guestQuota: GuestQuotaSnapshot | null;
   refreshQuota: () => Promise<void>;
   resetGuestWorkspace: () => Promise<void>;
@@ -166,9 +175,11 @@ function WorkspaceProviderRoot({
   const [userDisplayName, setUserDisplayName] = useState<string>(
     initialAccess?.displayName ?? 'Guest',
   );
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const [workspaceKind, setWorkspaceKind] = useState<'personal' | 'shared' | null>(null);
-  const [userRole, setUserRole] = useState<'owner' | 'admin' | 'editor' | 'viewer' | null>(null);
+  const [userRole, setUserRole] = useState<WorkspaceRole | null>(null);
+  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [guestQuota, setGuestQuota] = useState<GuestQuotaSnapshot | null>(() =>
     getLatestGuestQuota(),
   );
@@ -200,6 +211,29 @@ function WorkspaceProviderRoot({
     });
   }, []);
 
+  const refreshWorkspaces = useCallback(async (): Promise<WorkspaceSummary[]> => {
+    try {
+      const response = await authenticatedFetch('/api/v1/workspaces', { cache: 'no-store' });
+      if (!response.ok) return [];
+      const data = (await response.json().catch(() => null)) as {
+        activeWorkspaceId?: string;
+        workspaces?: WorkspaceSummary[];
+      } | null;
+      const list = Array.isArray(data?.workspaces) ? data.workspaces : [];
+      setWorkspaces(list);
+      const active = list.find((w) => w.isActive);
+      if (active) {
+        setWorkspaceId(active.id);
+        setWorkspaceName(active.name);
+        setWorkspaceKind(active.kind);
+        setUserRole(active.role);
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  }, []);
+
   const refreshQuota = useCallback(async () => {
     try {
       const info = await refreshGuestSessionAndQuota();
@@ -207,9 +241,15 @@ function WorkspaceProviderRoot({
       setClientAccessMode(nextIsGuest ? 'guest' : 'team');
       setIsGuest(nextIsGuest);
       setUserDisplayName(info.displayName);
+      setWorkspaceId(info.workspaceId);
       setWorkspaceName(info.workspaceName);
       setWorkspaceKind(info.workspaceKind);
       setUserRole(info.role);
+      if (info.authenticated) {
+        void refreshWorkspaces();
+      } else {
+        setWorkspaces([]);
+      }
       if (info.quota) {
         setGuestQuota(info.quota);
       }
@@ -220,7 +260,7 @@ function WorkspaceProviderRoot({
     } catch {
       // Ignore transient quota fetch error
     }
-  }, []);
+  }, [refreshWorkspaces]);
 
   const refreshProjects = useCallback(async () => {
     try {
@@ -815,6 +855,114 @@ function WorkspaceProviderRoot({
     setResearchRun((current) => (current?.status === 'running' ? current : null));
   }, []);
 
+  const switchWorkspace = useCallback(
+    async (targetWorkspaceId: string) => {
+      const response = await authenticatedFetch('/api/v1/workspaces/switch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceId: targetWorkspaceId }),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        activeWorkspaceId?: string;
+        workspaceName?: string | null;
+        workspaceKind?: 'personal' | 'shared';
+        role?: WorkspaceRole;
+        workspaces?: WorkspaceSummary[];
+        detail?: string;
+        error?: string;
+      } | null;
+      if (!response.ok) {
+        throw new Error(data?.detail || data?.error || 'Could not switch workspace.');
+      }
+
+      setWorkspaceId(data?.activeWorkspaceId ?? targetWorkspaceId);
+      setWorkspaceName(data?.workspaceName ?? null);
+      setWorkspaceKind(data?.workspaceKind ?? 'shared');
+      setUserRole(data?.role ?? 'owner');
+      if (Array.isArray(data?.workspaces)) {
+        setWorkspaces(data.workspaces);
+      }
+
+      activeIdRef.current = null;
+      bundleRef.current = null;
+      setActiveIdState(null);
+      setBundle(null);
+      setBundleError(null);
+      setProjectsLoaded(false);
+      try {
+        window.localStorage.removeItem(ACTIVE_PROJECT_KEY);
+      } catch {
+        // Ignore storage error
+      }
+
+      const list = await refreshProjects();
+      if (list.length > 0) {
+        const firstId = list[0]!.id;
+        activeIdRef.current = firstId;
+        setActiveIdState(firstId);
+        try {
+          window.localStorage.setItem(ACTIVE_PROJECT_KEY, firstId);
+        } catch {
+          // Ignore storage error
+        }
+        await loadBundle(firstId);
+      }
+    },
+    [refreshProjects, loadBundle],
+  );
+
+  const createSharedWorkspace = useCallback(
+    async (name: string): Promise<WorkspaceSummary> => {
+      const response = await authenticatedFetch('/api/v1/workspaces', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      const data = (await response.json().catch(() => null)) as {
+        workspace?: WorkspaceSummary;
+        activeWorkspaceId?: string;
+        workspaces?: WorkspaceSummary[];
+        detail?: string;
+        error?: string;
+      } | null;
+      if (!response.ok || !data?.workspace) {
+        throw new Error(data?.detail || data?.error || 'Could not create shared workspace.');
+      }
+
+      setWorkspaceId(data.workspace.id);
+      setWorkspaceName(data.workspace.name);
+      setWorkspaceKind(data.workspace.kind);
+      setUserRole(data.workspace.role);
+      if (Array.isArray(data.workspaces)) {
+        setWorkspaces(data.workspaces);
+      }
+
+      activeIdRef.current = null;
+      bundleRef.current = null;
+      setActiveIdState(null);
+      setBundle(null);
+      setBundleError(null);
+      setProjects([]);
+      setProjectsLoaded(true);
+      try {
+        window.localStorage.removeItem(ACTIVE_PROJECT_KEY);
+      } catch {
+        // Ignore storage error
+      }
+
+      return data.workspace;
+    },
+    [],
+  );
+
+  const capabilities = useMemo<WorkspaceCapabilities>(
+    () =>
+      isGuest
+        ? capabilitiesForRole('owner', 'personal')
+        : capabilitiesForRole(userRole, workspaceKind),
+    [isGuest, userRole, workspaceKind],
+  );
+
   const value = useMemo<WorkspaceValue>(
     () => ({
       projects,
@@ -850,9 +998,15 @@ function WorkspaceProviderRoot({
       closeResearch: () => setResearchDialog({ open: false }),
       isGuest,
       userDisplayName,
+      workspaceId,
       workspaceName,
       workspaceKind,
       userRole,
+      workspaces,
+      capabilities,
+      refreshWorkspaces,
+      switchWorkspace,
+      createSharedWorkspace,
       guestQuota,
       refreshQuota,
       resetGuestWorkspace,
@@ -881,9 +1035,15 @@ function WorkspaceProviderRoot({
       researchDialog,
       isGuest,
       userDisplayName,
+      workspaceId,
       workspaceName,
       workspaceKind,
       userRole,
+      workspaces,
+      capabilities,
+      refreshWorkspaces,
+      switchWorkspace,
+      createSharedWorkspace,
       guestQuota,
       refreshQuota,
       resetGuestWorkspace,

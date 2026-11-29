@@ -38,7 +38,7 @@ const CreateProjectSchema = z
   });
 
 export async function POST(req: Request) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'campaign:write' });
   if (!access.ok) return access.response;
   try {
     const idempotencyKey = req.headers.get('idempotency-key')?.trim();

@@ -55,7 +55,7 @@ export const SessionResponseSchema = z
     workspaceId: z.string().uuid().optional(),
     workspaceName: z.string().optional(),
     workspaceKind: z.enum(['personal', 'shared']).optional(),
-    role: z.enum(['owner', 'admin', 'editor', 'viewer']).optional(),
+    role: z.enum(['owner', 'editor', 'viewer']).optional(),
   })
   .strict();
 

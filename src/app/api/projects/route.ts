@@ -119,7 +119,7 @@ export async function GET(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'campaign:delete' });
   if (!access.ok) return access.response;
   try {
     const { searchParams } = new URL(req.url);

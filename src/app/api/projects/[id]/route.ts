@@ -75,7 +75,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
 /** Replace the human-reviewed campaign configuration using optimistic concurrency. */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'campaign:write' });
   if (!access.ok) return access.response;
   const { id } = await params;
   const parsed = UpdateConfigurationSchema.safeParse(await req.json());
@@ -143,7 +143,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'campaign:delete' });
   if (!access.ok) return access.response;
   try {
     const { id } = await params;

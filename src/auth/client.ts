@@ -634,7 +634,7 @@ export async function refreshGuestSessionAndQuota(): Promise<{
   workspaceId: string | null;
   workspaceName: string | null;
   workspaceKind: 'personal' | 'shared' | null;
-  role: 'owner' | 'admin' | 'editor' | 'viewer' | null;
+  role: 'owner' | 'editor' | 'viewer' | null;
   quota: GuestQuotaSnapshot | null;
 }> {
   const headers = new Headers();
@@ -666,7 +666,7 @@ export async function refreshGuestSessionAndQuota(): Promise<{
     workspaceId?: string | null;
     workspaceName?: string | null;
     workspaceKind?: 'personal' | 'shared' | null;
-    role?: 'owner' | 'admin' | 'editor' | 'viewer' | null;
+    role?: 'owner' | 'editor' | 'viewer' | null;
     guestToken?: string;
     quota?: GuestQuotaSnapshot;
   };

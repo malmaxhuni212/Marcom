@@ -739,7 +739,7 @@ export async function GET(req: Request, { params }: RouteCtx) {
 }
 
 export async function POST(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'personalization:write' });
   if (!access.ok) return access.response;
   const { id: projectId } = await params;
   const store = await createServerMemoryStore(access.actor, access.allowFileFallback);
@@ -1029,7 +1029,7 @@ export async function POST(req: Request, { params }: RouteCtx) {
 
 /** Human review decisions, draft edits, category templates, and per-lead personalization settings */
 export async function PATCH(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'personalization:write' });
   if (!access.ok) return access.response;
   const { id: projectId } = await params;
   const body = await req.json().catch(() => ({}));
@@ -1230,7 +1230,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
 
 /** Save campaign outreach settings (sender info, campaign facts, etc.) */
 export async function PUT(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'personalization:write' });
   if (!access.ok) return access.response;
   const { id: projectId } = await params;
   const body = await req.json().catch(() => ({}));
@@ -1253,7 +1253,7 @@ export async function PUT(req: Request, { params }: RouteCtx) {
 }
 
 export async function DELETE(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
+  const access = await authorizeApiRequest(req, { permission: 'personalization:write' });
   if (!access.ok) return access.response;
   const { id: projectId } = await params;
   const url = new URL(req.url);

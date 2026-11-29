@@ -5,6 +5,11 @@ import { getAuthConfiguration } from './config';
 import { getAuthCookieConfiguration, getRequestCookie } from './cookies';
 import { resolveGuestIdentity, type GuestIdentity } from './guest';
 import { problemResponse, validateRequestOrigin } from './http';
+import {
+  hasActorPermission,
+  permissionDeniedDetail,
+  type WorkspacePermission,
+} from './permissions';
 import { validateSession, verifySessionCsrfToken, type ValidSession } from './session';
 import {
   LOCAL_WORKSPACE_ID,
@@ -22,6 +27,8 @@ const GUEST_ACTOR_CONTEXT: ActorContext = {
 
 export type AuthorizeApiOptions = {
   allowGuest?: boolean;
+  permission?: WorkspacePermission;
+  requireAuthenticatedSession?: boolean;
 };
 
 export type AuthorizedRequest = {
@@ -56,6 +63,18 @@ function requestRejected(): RejectedRequest {
       title: 'Request rejected',
       status: 403,
       detail: 'The request verification token is missing or invalid.',
+    }),
+  };
+}
+
+function forbiddenPermission(permission: WorkspacePermission): RejectedRequest {
+  return {
+    ok: false,
+    response: problemResponse({
+      type: 'https://marcom.internal/problems/forbidden',
+      title: 'Forbidden',
+      status: 403,
+      detail: permissionDeniedDetail(permission),
     }),
   };
 }
@@ -96,6 +115,9 @@ export async function authorizeApiRequest(
         const token = getRequestCookie(request, cookies.sessionName);
         const session = token ? await validateSession(token, auth.authSecret) : null;
         if (session) {
+          if (options?.permission && !hasActorPermission(session.actor, options.permission)) {
+            return forbiddenPermission(options.permission);
+          }
           return {
             ok: true,
             mode: 'local',
@@ -108,6 +130,10 @@ export async function authorizeApiRequest(
         }
       } catch {
         // Ignore optional session lookup failure in local mode
+      }
+
+      if (options?.requireAuthenticatedSession) {
+        return authenticationRequired();
       }
 
       if (options?.allowGuest) {
@@ -169,6 +195,9 @@ export async function authorizeApiRequest(
     }
 
     if (session) {
+      if (options?.permission && !hasActorPermission(session.actor, options.permission)) {
+        return forbiddenPermission(options.permission);
+      }
       return {
         ok: true,
         mode: 'shared',
@@ -178,6 +207,10 @@ export async function authorizeApiRequest(
         isGuest: false,
         guest: null,
       };
+    }
+
+    if (options?.requireAuthenticatedSession) {
+      return authenticationRequired();
     }
 
     if (options?.allowGuest) {

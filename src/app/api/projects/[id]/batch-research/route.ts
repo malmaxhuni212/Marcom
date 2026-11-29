@@ -71,7 +71,7 @@ async function dispatchResearchJob(request: Request, jobId: string): Promise<voi
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
-  const access = await authorizeApiRequest(request);
+  const access = await authorizeApiRequest(request, { permission: 'research:write' });
   if (!access.ok) return access.response;
   const { id: campaignId } = await params;
   const body = await request.json().catch(() => ({}));
@@ -345,7 +345,7 @@ export async function GET(request: Request, { params }: RouteContext) {
 }
 
 export async function DELETE(request: Request, { params }: RouteContext) {
-  const access = await authorizeApiRequest(request);
+  const access = await authorizeApiRequest(request, { permission: 'research:write' });
   if (!access.ok) return access.response;
   const { id: campaignId } = await params;
   const taskId = new URL(request.url).searchParams.get('taskId');

@@ -340,7 +340,7 @@ export async function GET(req: Request, context: RouteContext) {
 }
 
 export async function POST(req: Request, context: RouteContext) {
-  const access = await authorizeApiRequest(req, { allowGuest: true });
+  const access = await authorizeApiRequest(req, { allowGuest: true, permission: 'notion:sync' });
   if (!access.ok) return access.response;
 
   const { id } = await context.params;
