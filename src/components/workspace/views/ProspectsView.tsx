@@ -41,6 +41,10 @@ import {
   type LeadStatus,
 } from '@/marcom/research/status';
 import {
+  computeSearchSystemRatingSummary,
+  resolveLeadRating,
+} from '@/marcom/agents/research/search-learning';
+import {
   computeProjectSyncFingerprint,
   computeProjectSyncSnapshot,
   getChangedProspectsForSync,
@@ -695,6 +699,11 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [drawerState, setDrawerState] = useState<{ recordId: string; channel?: DraftChannel } | null>(null);
+  const [pendingRatingTransition, setPendingRatingTransition] = useState<{
+    entry: ResearchEntry;
+    targetStatus: LeadStatus;
+  } | null>(null);
+  const [searchLearningExpanded, setSearchLearningExpanded] = useState(false);
   const [syncingNotion, setSyncingNotion] = useState(false);
   const [checkingNotionSync, setCheckingNotionSync] = useState(true);
   const [notionUrl, setNotionUrl] = useState<string | null>(null);
@@ -1233,7 +1242,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     }
   }, [projectId, bundle?.research, updateResearchReview]);
 
-  const toggleSent = (recordId: string, forceValue?: boolean) => {
+  const toggleSent = (recordId: string, forceValue?: boolean, bypassRatingCheck = false) => {
     if (!projectId) return;
     const existingEntry = (bundle?.research ?? []).find(
       (e) => e.record.record_id === recordId,
@@ -1242,6 +1251,16 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       sentIds[recordId] || existingEntry?.relationship_status === 'contacted',
     );
     const nextValue = forceValue !== undefined ? forceValue : !currentlySent;
+
+    // Prompt for 1-10 lead & search quality rating before marking as Sent if not yet rated
+    if (nextValue && !bypassRatingCheck && existingEntry && resolveLeadRating(existingEntry) === null) {
+      setPendingRatingTransition({
+        entry: existingEntry,
+        targetStatus: 'sent',
+      });
+      return;
+    }
+
     const nextRelationshipStatus = nextValue ? 'contacted' : null;
     const noteToKeep = existingEntry?.review?.note ?? null;
 
@@ -1789,13 +1808,102 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     }
   };
 
-  const handleStatusChange = async (entry: ResearchEntry, nextStatus: LeadStatus) => {
+  const searchRatingSummary = useMemo(
+    () => computeSearchSystemRatingSummary(bundle?.research ?? []),
+    [bundle?.research],
+  );
+
+  const handleRateLead = async (
+    entry: ResearchEntry,
+    rating: number,
+    customNote?: string | null,
+    overrideLeadStatus?: LeadStatus,
+  ) => {
     const recId = entry.record.record_id;
+    const targetLeadStatus = overrideLeadStatus ?? resolveLeadStatus(entry, sentIds);
+    const { reviewStatus: revSt, relationshipStatus: relSt } =
+      leadStatusToReviewAndRelationship(targetLeadStatus);
+    const note =
+      customNote !== undefined
+        ? customNote
+        : (entry.review?.note ?? (targetLeadStatus === 'rejected' ? 'Rejected by user' : null));
+
+    updateResearchReview(recId, revSt, note, relSt as any, targetLeadStatus, rating);
+
+    if (overrideLeadStatus) {
+      setSentIds((prev) => {
+        let next: Record<string, boolean>;
+        if (targetLeadStatus === 'sent') {
+          next = { ...prev, [recId]: true };
+        } else {
+          next = { ...prev };
+          delete next[recId];
+        }
+        if (activeProject?.id) {
+          try {
+            localStorage.setItem(sentStorageKey(activeProject.id), JSON.stringify(next));
+            localStorage.setItem(`${sentStorageKey(activeProject.id)}_migrated`, '1');
+          } catch {}
+        }
+        return next;
+      });
+    }
+
+    if (activeProject?.id) {
+      try {
+        await saveDecision(
+          activeProject.id,
+          recId,
+          revSt,
+          note,
+          relSt as any,
+          targetLeadStatus,
+          rating,
+        );
+        const leadName = prospectName(entry);
+        const learnMsg =
+          rating >= 7
+            ? 'MARCOM Search will find more leads like this on the next search.'
+            : rating <= 4
+              ? 'MARCOM Search will avoid similar leads on the next search.'
+              : 'MARCOM Search recorded this rating.';
+        setActionNotice(
+          overrideLeadStatus
+            ? `Rated ${leadName} ${rating}/10 and marked as ${LEAD_STATUS_CONFIG[targetLeadStatus].label}. ${learnMsg}`
+            : `Rated ${leadName} ${rating}/10. ${learnMsg}`,
+        );
+      } catch (err) {
+        setActionError((err as Error).message);
+      }
+    }
+  };
+
+  const handleStatusChange = async (
+    entry: ResearchEntry,
+    nextStatus: LeadStatus,
+    bypassRatingCheck = false,
+  ) => {
+    const recId = entry.record.record_id;
+    const requiresRatingFirst =
+      nextStatus === 'sent' ||
+      nextStatus === 'rejected' ||
+      nextStatus === 'engaged' ||
+      nextStatus === 'qualified';
+
+    if (requiresRatingFirst && !bypassRatingCheck && resolveLeadRating(entry) === null) {
+      setPendingRatingTransition({
+        entry,
+        targetStatus: nextStatus,
+      });
+      return;
+    }
+
     const { reviewStatus: revSt, relationshipStatus: relSt } =
       leadStatusToReviewAndRelationship(nextStatus);
     const note = entry.review?.note ?? null;
+    const existingRating = resolveLeadRating(entry);
 
-    updateResearchReview(recId, revSt, note, relSt as any, nextStatus);
+    updateResearchReview(recId, revSt, note, relSt as any, nextStatus, existingRating);
 
     setSentIds((prev) => {
       let next: Record<string, boolean>;
@@ -1816,7 +1924,15 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
     if (activeProject?.id) {
       try {
-        await saveDecision(activeProject.id, recId, revSt, note, relSt as any, nextStatus);
+        await saveDecision(
+          activeProject.id,
+          recId,
+          revSt,
+          note,
+          relSt as any,
+          nextStatus,
+          existingRating ?? undefined,
+        );
       } catch (err) {
         setActionError((err as Error).message);
       }
@@ -1998,6 +2114,106 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               );
             })}
           </div>
+
+          {/* MARCOM Search System Rating & Adaptive AI Learning Bar */}
+          {research.length > 0 && (
+            <div className="flex flex-col gap-2.5 rounded-[14px] border border-[#2B2752] bg-[#141322] px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-[#3B3577] bg-[#211E3A] px-2.5 py-1 text-xs font-bold text-[#CFC8FF]">
+                    <Icon name="sparkle" size={13} className="text-[#B1A6FF]" />
+                    MARCOM Search System Score:{' '}
+                    {searchRatingSummary.averageRating !== null
+                      ? `${searchRatingSummary.averageRating} / 10`
+                      : 'Unrated'}
+                  </span>
+                  <span className="text-xs text-[#C9CDD4]">
+                    {searchRatingSummary.ratedCount > 0 ? (
+                      <>
+                        <strong>{searchRatingSummary.ratedCount}</strong>/{searchRatingSummary.totalLeads}{' '}
+                        leads rated ·{' '}
+                        <span className="text-[#8EE6B6]">
+                          {searchRatingSummary.highFitCount} high-fit (7–10)
+                        </span>{' '}
+                        ·{' '}
+                        <span className="text-[#F2C36B]">
+                          {searchRatingSummary.neutralCount} neutral (5–6)
+                        </span>{' '}
+                        ·{' '}
+                        <span className="text-[#F7B1AA]">
+                          {searchRatingSummary.lowFitCount} avoid (1–4)
+                        </span>
+                      </>
+                    ) : (
+                      'Rate leads from 1–10 before marking Sent, Rejected or Engaged so future searches find more high-fit leads and avoid low-fit ones.'
+                    )}
+                  </span>
+                </div>
+                {searchRatingSummary.ratedCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchLearningExpanded((v) => !v)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#3B3577] bg-[#1D1B30] px-2.5 text-xs font-semibold text-[#CFC8FF] hover:bg-[#26224A]"
+                  >
+                    {searchLearningExpanded ? 'Hide AI learning' : 'View AI search learning'}
+                    <Icon
+                      name="chevronDown"
+                      size={12}
+                      className={`transition-transform ${searchLearningExpanded ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                )}
+              </div>
+
+              {searchLearningExpanded && searchRatingSummary.ratedCount > 0 && (
+                <div className="grid gap-3 border-t border-[#26224A] pt-2.5 md:grid-cols-2">
+                  <div className="flex flex-col gap-1.5 rounded-xl border border-[#1F4A33] bg-[#0F2118] px-3 py-2.5">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#8EE6B6]">
+                      ✦ Next search will find more leads like (Rated 7–10/10)
+                    </span>
+                    {searchRatingSummary.positiveExemplars.length > 0 ? (
+                      <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs text-[#D8F3E5]">
+                        {searchRatingSummary.positiveExemplars.slice(0, 3).map((ex) => (
+                          <li key={ex.recordId} className="truncate">
+                            <strong className="text-[#5BD69A]">[{ex.rating}/10]</strong> {ex.name}
+                            {ex.role || ex.organisation
+                              ? ` · ${[ex.role, ex.organisation].filter(Boolean).join(' @ ')}`
+                              : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-xs text-[#8A909C]">
+                        Rate strong leads 7–10/10 to teach MARCOM what to target next.
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-1.5 rounded-xl border border-[#5A2D29] bg-[#211312] px-3 py-2.5">
+                    <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#F7B1AA]">
+                      ✕ Next search will avoid leads similar to (Rated 1–4/10)
+                    </span>
+                    {searchRatingSummary.negativeExemplars.length > 0 ? (
+                      <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs text-[#F9D2CE]">
+                        {searchRatingSummary.negativeExemplars.slice(0, 3).map((ex) => (
+                          <li key={ex.recordId} className="truncate">
+                            <strong className="text-[#F28B82]">[{ex.rating}/10]</strong> {ex.name}
+                            {ex.role || ex.organisation
+                              ? ` · ${[ex.role, ex.organisation].filter(Boolean).join(' @ ')}`
+                              : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-xs text-[#8A909C]">
+                        Rate poor-fit leads 1–4/10 so MARCOM filters out similar profiles on future runs.
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Search + Filters + Sort */}
           <div className="flex flex-wrap items-center gap-2.5">
@@ -2512,13 +2728,59 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                               </div>
                             </td>
                           )}
-                          <td className="whitespace-nowrap border-b border-[#22262E] px-3.5 py-3">
+                          <td
+                            onClick={(event) => event.stopPropagation()}
+                            className="whitespace-nowrap border-b border-[#22262E] px-3.5 py-3"
+                          >
                             <div className="flex items-center gap-1.5">
                               <LeadStatusSelector
                                 status={resolveLeadStatus(entry, sentIds)}
-                                onChange={(nextStatus) => handleStatusChange(entry, nextStatus)}
+                                onChange={(nextStatus) => void handleStatusChange(entry, nextStatus)}
                                 compact
                               />
+                              {(() => {
+                                const leadRating = resolveLeadRating(entry);
+                                if (leadRating !== null) {
+                                  const isHigh = leadRating >= 7;
+                                  const isLow = leadRating <= 4;
+                                  return (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPendingRatingTransition({
+                                          entry,
+                                          targetStatus: resolveLeadStatus(entry, sentIds),
+                                        })
+                                      }
+                                      title={`Rated ${leadRating}/10 (${isHigh ? 'AI finds more like this' : isLow ? 'AI avoids similar leads' : 'Moderate fit'}) — click to update rating`}
+                                      className={`inline-flex h-[26px] items-center gap-1 rounded-full border px-2 text-[11px] font-bold transition ${
+                                        isHigh
+                                          ? 'border-[#2F6B4B] bg-[#10261B] text-[#8EE6B6] hover:bg-[#153324]'
+                                          : isLow
+                                            ? 'border-[#5A2D29] bg-[#2A1715] text-[#F7B1AA] hover:bg-[#381F1C]'
+                                            : 'border-[#4A3B17] bg-[#261E0E] text-[#F2C36B] hover:bg-[#332813]'
+                                      }`}
+                                    >
+                                      ★ {leadRating}/10
+                                    </button>
+                                  );
+                                }
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPendingRatingTransition({
+                                        entry,
+                                        targetStatus: resolveLeadStatus(entry, sentIds),
+                                      })
+                                    }
+                                    title="Rate this lead 1–10 to train MARCOM search"
+                                    className="inline-flex h-[26px] items-center gap-1 rounded-full border border-[#2A2F39] bg-[#12151A] px-2 text-[11px] font-semibold text-[#8A909C] transition hover:border-[#3B3577] hover:text-[#CFC8FF]"
+                                  >
+                                    ☆ Rate 1–10
+                                  </button>
+                                );
+                              })()}
                               {draft?.status === 'approved' && (
                                 <Pill bg="#26224A" fg="#CFC8FF">
                                   Draft approved
@@ -2632,15 +2894,23 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
             const next = visible[idx + delta];
             if (next) setSelectedId(next.record.record_id);
           }}
-          onDecisionOptimistic={(nextStatus, nextNote, nextRelationship, nextLeadStatus) => {
+          onDecisionOptimistic={(nextStatus, nextNote, nextRelationship, nextLeadStatus, nextRating) => {
             updateResearchReview(
               selectedEntry.record.record_id,
               nextStatus,
               nextNote,
               nextRelationship,
               nextLeadStatus,
+              nextRating,
             );
           }}
+          onRateLead={(rating, noteText) => void handleRateLead(selectedEntry, rating, noteText)}
+          onRequestRatingTransition={(targetStatus) =>
+            setPendingRatingTransition({
+              entry: selectedEntry,
+              targetStatus,
+            })
+          }
           onReloadBundle={reload}
           onRunResearch={(instructions) => void handleRunResearchForLead(selectedEntry, instructions)}
           onDecisionNotice={(msg) => setActionNotice(msg)}
@@ -2715,6 +2985,26 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
         }}
       />
 
+      {/* Pre-transition 1-10 Lead & Search Quality Rating modal */}
+      {pendingRatingTransition && (
+        <LeadRatingTransitionDialog
+          entry={pendingRatingTransition.entry}
+          targetStatus={pendingRatingTransition.targetStatus}
+          currentStatus={resolveLeadStatus(pendingRatingTransition.entry, sentIds)}
+          onClose={() => setPendingRatingTransition(null)}
+          onConfirm={async (rating, noteText) => {
+            const { entry: targetEntry, targetStatus } = pendingRatingTransition;
+            setPendingRatingTransition(null);
+            await handleRateLead(targetEntry, rating, noteText, targetStatus);
+          }}
+          onSkipRating={async () => {
+            const { entry: targetEntry, targetStatus } = pendingRatingTransition;
+            setPendingRatingTransition(null);
+            await handleStatusChange(targetEntry, targetStatus, true);
+          }}
+        />
+      )}
+
       {/* Research configuration / Goal, audiences & objectives modal (for All, To review, More research, Rejected) */}
       {researchConfigOpen && (
         <ResearchConfigModal
@@ -2761,6 +3051,8 @@ function ProspectDetailPanel({
   onClose,
   onNavigate,
   onDecisionOptimistic,
+  onRateLead,
+  onRequestRatingTransition,
   onReloadBundle,
   onRunResearch,
   onDecisionNotice,
@@ -2795,7 +3087,10 @@ function ProspectDetailPanel({
     note: string | null,
     relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
     leadStatus?: LeadStatus | null,
+    rating?: number | null,
   ) => void;
+  onRateLead?: (rating: number, noteText?: string | null) => void;
+  onRequestRatingTransition?: (targetStatus: LeadStatus) => void;
   onReloadBundle?: () => Promise<void>;
   onRunResearch?: (instructions: string) => void;
   onDecisionNotice?: (msg: string) => void;
@@ -3071,8 +3366,20 @@ function ProspectDetailPanel({
     entry,
     isSent ? { [entry.record.record_id]: true } : undefined,
   );
+  const currentLeadRating = resolveLeadRating(entry);
 
   const handleLeadStatusChange = async (nextLeadStatus: LeadStatus) => {
+    const requiresRatingFirst =
+      nextLeadStatus === 'sent' ||
+      nextLeadStatus === 'rejected' ||
+      nextLeadStatus === 'engaged' ||
+      nextLeadStatus === 'qualified';
+
+    if (requiresRatingFirst && currentLeadRating === null && onRequestRatingTransition) {
+      onRequestRatingTransition(nextLeadStatus);
+      return;
+    }
+
     const { reviewStatus: nextRevStatus, relationshipStatus: nextRelStatus } =
       leadStatusToReviewAndRelationship(nextLeadStatus);
     const finalNote = note.trim() || (nextLeadStatus === 'rejected' ? 'Rejected by user' : null);
@@ -3085,7 +3392,7 @@ function ProspectDetailPanel({
 
     setSaving(true);
     setError(null);
-    onDecisionOptimistic(nextRevStatus, finalNote, nextRelStatus, nextLeadStatus);
+    onDecisionOptimistic(nextRevStatus, finalNote, nextRelStatus, nextLeadStatus, currentLeadRating);
     try {
       await saveDecision(
         projectId,
@@ -3094,6 +3401,7 @@ function ProspectDetailPanel({
         finalNote,
         nextRelStatus,
         nextLeadStatus,
+        currentLeadRating ?? undefined,
       );
       setNoteSaved(true);
       setMoreResearchOpen(false);
@@ -3114,8 +3422,6 @@ function ProspectDetailPanel({
     relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
     nextLeadStatus?: LeadStatus | null,
   ) => {
-    const finalNote = (customNote !== undefined ? customNote : note).trim();
-    const noteToSave = finalNote || (nextStatus === 'rejected' ? 'Rejected by user' : null);
     const computedLeadStatus: LeadStatus =
       nextLeadStatus ??
       (nextStatus === 'rejected'
@@ -3128,10 +3434,18 @@ function ProspectDetailPanel({
               : 'to_review'
             : 'to_review');
 
+    if (computedLeadStatus === 'rejected' && currentLeadRating === null && onRequestRatingTransition) {
+      onRequestRatingTransition('rejected');
+      return;
+    }
+
+    const finalNote = (customNote !== undefined ? customNote : note).trim();
+    const noteToSave = finalNote || (nextStatus === 'rejected' ? 'Rejected by user' : null);
+
     setSaving(true);
     setError(null);
     // Optimistically update in place so the user never loses their position
-    onDecisionOptimistic(nextStatus, noteToSave, relationshipStatus, computedLeadStatus);
+    onDecisionOptimistic(nextStatus, noteToSave, relationshipStatus, computedLeadStatus, currentLeadRating);
     try {
       await saveDecision(
         projectId,
@@ -3140,6 +3454,7 @@ function ProspectDetailPanel({
         noteToSave,
         relationshipStatus,
         computedLeadStatus,
+        currentLeadRating ?? undefined,
       );
       setNoteSaved(true);
       setMoreResearchOpen(false);
@@ -3844,6 +4159,80 @@ function ProspectDetailPanel({
         )}
 
         <VerificationCard entry={entry} brief={brief} />
+
+        {/* 1-10 Lead & Search Quality Rating Card (Trains MARCOM Search) */}
+        <section
+          aria-label="Rate Lead and Search Quality"
+          className="flex flex-col gap-2.5 rounded-2xl border border-[#2B2752] bg-[#141322] p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Icon name="sparkle" size={15} className="text-[#B1A6FF]" />
+              <span className="text-[13px] font-bold text-[#F1F2F4]">
+                Rate Lead &amp; MARCOM Search Quality (1–10)
+              </span>
+            </div>
+            {currentLeadRating !== null ? (
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                  currentLeadRating >= 7
+                    ? 'border-[#2F6B4B] bg-[#10261B] text-[#8EE6B6]'
+                    : currentLeadRating <= 4
+                      ? 'border-[#5A2D29] bg-[#2A1715] text-[#F7B1AA]'
+                      : 'border-[#4A3B17] bg-[#261E0E] text-[#F2C36B]'
+                }`}
+              >
+                ★ Rated {currentLeadRating}/10 ·{' '}
+                {currentLeadRating >= 7
+                  ? 'AI will find more like this'
+                  : currentLeadRating <= 4
+                    ? 'AI will avoid similar leads'
+                    : 'Moderate fit'}
+              </span>
+            ) : (
+              <span className="text-xs text-[#9B97B8]">
+                Rate before marking Sent, Rejected or Engaged
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-10 gap-1.5">
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
+              const active = currentLeadRating === num;
+              const isHigh = num >= 7;
+              const isLow = num <= 4;
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  disabled={saving}
+                  aria-pressed={active}
+                  onClick={() => onRateLead?.(num, note.trim() || undefined)}
+                  className={`flex h-9 items-center justify-center rounded-lg border text-xs font-bold transition ${
+                    active
+                      ? isHigh
+                        ? 'border-[#5BD69A] bg-[#5BD69A] text-[#0E1014]'
+                        : isLow
+                          ? 'border-[#F28B82] bg-[#F28B82] text-[#0E1014]'
+                          : 'border-[#F2C36B] bg-[#F2C36B] text-[#0E1014]'
+                      : isHigh
+                        ? 'border-[#1F4A33] bg-[#0F2118] text-[#8EE6B6] hover:border-[#2F6B4B] hover:bg-[#153324]'
+                        : isLow
+                          ? 'border-[#4A2522] bg-[#1F1211] text-[#F7B1AA] hover:border-[#5A2D29] hover:bg-[#2A1715]'
+                          : 'border-[#3A2F17] bg-[#1C170D] text-[#F2C36B] hover:border-[#4A3B17] hover:bg-[#261E0E]'
+                  }`}
+                >
+                  {num}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-[#8A909C]">
+            <span>1–4: Poor fit (avoid similar leads)</span>
+            <span>5–6: Neutral</span>
+            <span>7–10: Great lead (find more like this)</span>
+          </div>
+        </section>
 
         {/* When configuring personalization (or before draft exists), place Personalization Settings right at the top */}
         {showConfigAtTop && personalizationSettingsSection}
@@ -5246,6 +5635,234 @@ function ResearchConfigModal({
           )}
         </div>
       )}
+    </Dialog>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Pre-Transition 1-10 Lead & Search Quality Rating Dialog             */
+/* ------------------------------------------------------------------ */
+
+function LeadRatingTransitionDialog({
+  entry,
+  targetStatus,
+  currentStatus,
+  onClose,
+  onConfirm,
+  onSkipRating,
+}: {
+  entry: ResearchEntry;
+  targetStatus: LeadStatus;
+  currentStatus: LeadStatus;
+  onClose: () => void;
+  onConfirm: (rating: number, noteText: string | null) => Promise<void>;
+  onSkipRating: () => Promise<void>;
+}) {
+  const existingRating = resolveLeadRating(entry);
+  const defaultSuggested =
+    existingRating ??
+    (targetStatus === 'rejected'
+      ? 3
+      : targetStatus === 'engaged' || targetStatus === 'qualified'
+        ? 9
+        : targetStatus === 'sent'
+          ? 8
+          : 7);
+  const [selectedRating, setSelectedRating] = useState<number>(defaultSuggested);
+  const [note, setNote] = useState<string>(
+    entry.review?.note && entry.review.note !== 'Rejected by user' ? entry.review.note : '',
+  );
+  const [submitting, setSubmitting] = useState(false);
+
+  const leadName = prospectName(entry);
+  const isStatusTransition = targetStatus !== currentStatus;
+  const targetCfg = LEAD_STATUS_CONFIG[targetStatus];
+
+  const ratingOutcomeText =
+    selectedRating >= 7
+      ? 'High-Fit Lead (7–10): MARCOM Search & AI models will actively search for more leads like this on future runs.'
+      : selectedRating <= 4
+        ? 'Low-Fit Lead (1–4): MARCOM Search & AI models will avoid leads with a similar profile or role on future runs.'
+        : 'Moderate-Fit Lead (5–6): Recorded as neutral baseline feedback for MARCOM Search.';
+
+  return (
+    <Dialog
+      label={`Rate ${leadName} 1 to 10`}
+      onClose={onClose}
+      width={520}
+    >
+      <div className="flex items-start justify-between gap-3 border-b border-[#22262E] px-6 py-4">
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <Icon name="sparkle" size={16} className="text-[#B1A6FF]" />
+            <h2 className={`${serif} m-0 text-[22px]`}>
+              {isStatusTransition
+                ? `Rate Lead Before Marking as ${targetCfg.label}`
+                : `Rate Lead & Search Quality (1–10)`}
+            </h2>
+          </div>
+          <p className="m-0 text-xs text-[#A7ADB8]">
+            Rate <strong className="text-[#F1F2F4]">{leadName}</strong> from 1–10 so MARCOM’s search system and AI models learn from your decision.
+          </p>
+        </div>
+        <CloseButton onClick={onClose} />
+      </div>
+
+      <div className="flex flex-col gap-4 px-6 py-5">
+        {/* Lead quick context */}
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#2A2F39] bg-[#12151A] px-3.5 py-2.5">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="truncate text-sm font-semibold text-[#F1F2F4]">{leadName}</span>
+            <span className="truncate text-xs text-[#8A909C]">
+              {[entry.record.role, entry.record.organisation, entry.record.target_type]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </div>
+          <span className="shrink-0 rounded-lg bg-[#1F232B] px-2.5 py-1 text-xs font-semibold text-[#C9CDD4]">
+            AI Fit: {entry.record.fit.score}/100
+          </span>
+        </div>
+
+        {/* 1-10 Selector Grid */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#D5D8DE]">
+            <span>Your Rating (1 = Poor lead · 10 = Ideal lead)</span>
+            <span
+              className={
+                selectedRating >= 7
+                  ? 'text-[#8EE6B6]'
+                  : selectedRating <= 4
+                    ? 'text-[#F7B1AA]'
+                    : 'text-[#F2C36B]'
+              }
+            >
+              Selected: {selectedRating} / 10
+            </span>
+          </div>
+
+          <div className="grid grid-cols-10 gap-1.5">
+            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
+              const active = selectedRating === num;
+              const isHigh = num >= 7;
+              const isLow = num <= 4;
+              return (
+                <button
+                  key={num}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSelectedRating(num)}
+                  className={`flex h-10 items-center justify-center rounded-xl border text-sm font-bold transition ${
+                    active
+                      ? isHigh
+                        ? 'border-[#5BD69A] bg-[#5BD69A] text-[#0E1014] shadow-[0_0_16px_rgba(91,214,154,0.35)]'
+                        : isLow
+                          ? 'border-[#F28B82] bg-[#F28B82] text-[#0E1014] shadow-[0_0_16px_rgba(242,139,130,0.35)]'
+                          : 'border-[#F2C36B] bg-[#F2C36B] text-[#0E1014] shadow-[0_0_16px_rgba(242,195,107,0.35)]'
+                      : isHigh
+                        ? 'border-[#1F4A33] bg-[#0F2118] text-[#8EE6B6] hover:border-[#2F6B4B] hover:bg-[#153324]'
+                        : isLow
+                          ? 'border-[#4A2522] bg-[#1F1211] text-[#F7B1AA] hover:border-[#5A2D29] hover:bg-[#2A1715]'
+                          : 'border-[#3A2F17] bg-[#1C170D] text-[#F2C36B] hover:border-[#4A3B17] hover:bg-[#261E0E]'
+                  }`}
+                >
+                  {num}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-[#8A909C]">
+            <span>1–4: Avoid similar leads</span>
+            <span>5–6: Neutral</span>
+            <span>7–10: Find more like this</span>
+          </div>
+        </div>
+
+        {/* How MARCOM Search learns from this score */}
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+            selectedRating >= 7
+              ? 'border-[#1F4A33] bg-[#10261B] text-[#B7D9C6]'
+              : selectedRating <= 4
+                ? 'border-[#5A2D29] bg-[#2A1715] text-[#F7B1AA]'
+                : 'border-[#4A3B17] bg-[#1F1A10] text-[#E5D3A8]'
+          }`}
+        >
+          {ratingOutcomeText}
+        </div>
+
+        {/* Optional feedback note */}
+        <label className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold text-[#D5D8DE]">
+            Why did you give this rating?{' '}
+            <span className="font-normal text-[#8A909C]">(Optional · helps AI refine future searches)</span>
+          </span>
+          <textarea
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            rows={2}
+            placeholder={
+              selectedRating >= 7
+                ? 'e.g. Published UK fiction author with active website and verified email...'
+                : selectedRating <= 4
+                  ? 'e.g. Wrong genre / no active publications / irrelevant organisation type...'
+                  : 'Optional note on lead fit or search quality...'
+            }
+            className="w-full resize-none rounded-xl border border-[#2A2F39] bg-[#12151A] px-3 py-2 text-xs text-[#F1F2F4] outline-none placeholder:text-[#5C616B] focus:border-[#5ED3DF]"
+          />
+        </label>
+      </div>
+
+      <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-[#22262E] px-6 py-4">
+        <div>
+          {isStatusTransition && (
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={async () => {
+                setSubmitting(true);
+                try {
+                  await onSkipRating();
+                } finally {
+                  setSubmitting(false);
+                }
+              }}
+              className="h-10 rounded-xl border-0 bg-transparent px-3 text-xs font-semibold text-[#8A909C] hover:text-[#F1F2F4]"
+            >
+              Skip rating &amp; mark {targetCfg.label}
+            </button>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={onClose}
+            className={`${btnSecondary} h-10 px-4 text-xs`}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={async () => {
+              setSubmitting(true);
+              try {
+                await onConfirm(selectedRating, note.trim() || null);
+              } finally {
+                setSubmitting(false);
+              }
+            }}
+            className={`${btnPrimary} h-10 px-4 text-xs`}
+          >
+            {submitting
+              ? 'Saving…'
+              : isStatusTransition
+                ? `Save ${selectedRating}/10 & Mark ${targetCfg.label}`
+                : `Save ${selectedRating}/10 Rating`}
+          </button>
+        </div>
+      </div>
     </Dialog>
   );
 }

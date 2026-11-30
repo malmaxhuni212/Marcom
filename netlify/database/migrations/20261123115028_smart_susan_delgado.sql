@@ -1,0 +1,2 @@
+ALTER TABLE "campaign_prospects" ADD COLUMN "lead_rating" smallint;--> statement-breakpoint
+ALTER TABLE "campaign_prospects" ADD CONSTRAINT "campaign_prospects_lead_rating_check" CHECK ("campaign_prospects"."lead_rating" is null or ("campaign_prospects"."lead_rating" >= 1 and "campaign_prospects"."lead_rating" <= 10));

@@ -24,6 +24,7 @@ import {
   resolveResearchSourcePreferences,
   type ResearchSourcePreferences,
 } from './source-preferences';
+import { buildResearchAgentLearningPromptBlock } from './search-learning';
 
 export type ResearchStage = 'resolving' | 'researching' | 'validating' | 'saving' | 'complete';
 
@@ -40,6 +41,7 @@ export interface RunResearchInput {
   store: MemoryStore;
   searchProvider: SearchProvider;
   llmProvider: LLMProvider;
+  existingEntries?: ResearchEntry[];
   onProgress?: (p: ResearchProgress) => void;
 }
 
@@ -63,6 +65,7 @@ function buildUserPrompt(
   evidenceBundle: string,
   contactRoles: string[] | null,
   sourcePrefs: ResearchSourcePreferences,
+  learningNote: string | null = null,
 ): string {
   const t = plan.target;
   const researchFields = brief.database.fields.filter((f) => f.expected_source === 'research').map((f) => f.name);
@@ -91,6 +94,7 @@ function buildUserPrompt(
       : '',
     plan.verification_requirements.length ? `VERIFICATION RULES:\n${list(plan.verification_requirements, 4)}` : '',
     plan.human_rules.length ? `HUMAN RULES (override everything):\n${list(plan.human_rules, 4)}` : '',
+    learningNote ?? '',
     contactRoles?.length
       ? `KEY CONTACTS: This prospect is an organisation. Generic inboxes are often missing, so also list up to 6 named people from the evidence who work at THIS organisation and would plausibly handle this campaign's request. Most relevant roles: ${contactRoles.join('; ')}. For each, copy their role, email, phone and personal LinkedIn URL exactly as shown in a supplied source (null when absent) and explain the relevance in one short sentence. Only include people the source clearly ties to this organisation.`
       : '',
@@ -402,7 +406,20 @@ export async function runResearchAgent(input: RunResearchInput): Promise<Researc
     sourcePrefs.excludedDomains,
   );
   const system = loadResearchEvidencePrompt();
-  const user = buildUserPrompt(brief, plan, seed, memoryNote, evidence.bundle, contactRoles, sourcePrefs);
+  const learningNote = buildResearchAgentLearningPromptBlock(
+    input.existingEntries,
+    plan.target.target_type,
+  );
+  const user = buildUserPrompt(
+    brief,
+    plan,
+    seed,
+    memoryNote,
+    evidence.bundle,
+    contactRoles,
+    sourcePrefs,
+    learningNote,
+  );
 
   // ---------- 3. Normalise + QA ----------
   progress('validating', 'Validating sources and evidence');

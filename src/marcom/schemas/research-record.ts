@@ -176,6 +176,7 @@ export interface ProspectReview {
   record_id: string;
   status: ReviewStatus;
   note: string | null;
+  rating?: number | null;
   reviewed_at: string;
   reviewed_by: string;
 }
@@ -186,6 +187,7 @@ export interface ResearchEntry {
   qa: ResearchQA;
   relationship_status: string | null;
   lead_status?: LeadStatus | null;
+  lead_rating?: number | null;
   model: string;
   ai_provider?: string;
   searches: string[];

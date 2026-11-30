@@ -36,6 +36,7 @@ const ReviewDecisionSchema = z.strictObject({
   note: z.string().trim().max(1_000).nullable().optional(),
   relationship_status: z.enum(['contacted', 'sent', 'engaged', 'qualified', 'none']).nullable().optional(),
   lead_status: LeadStatusSchema.nullable().optional(),
+  rating: z.number().int().min(1).max(10).nullable().optional(),
 });
 
 function searchableText(entry: ResearchEntry): string {
@@ -201,10 +202,10 @@ export async function POST(req: Request, { params }: RouteCtx) {
       let researchRunId: string | null = null;
       try {
         let actualSeed = seed;
+        const existingForLearning = actor ? await listResearch(actor, projectId) : listFileResearch(projectId);
 
         if (!actualSeed.name) {
           onProgress({ stage: 'resolving', message: 'Searching for a supported prospect candidate...' });
-          const existing = actor ? await listResearch(actor, projectId) : listFileResearch(projectId);
           const target = pickTarget(project.structured_brief!, actualSeed, clean(body.target_id, 100));
           const discovery = await discoverProspectSeeds({
             brief: project.structured_brief!,
@@ -212,8 +213,9 @@ export async function POST(req: Request, { params }: RouteCtx) {
             desiredCount: 1,
             searchProvider,
             llmProvider,
-            existingNames: existing.flatMap((entry) => [entry.seed.name, entry.record.identity.name ?? '']),
-            existingUrls: existing.flatMap((entry) => [entry.seed.website ?? '', entry.record.websites?.[0]?.url ?? '']),
+            existingNames: existingForLearning.flatMap((entry) => [entry.seed.name, entry.record.identity.name ?? '']),
+            existingUrls: existingForLearning.flatMap((entry) => [entry.seed.website ?? '', entry.record.websites?.[0]?.url ?? '']),
+            existingEntries: existingForLearning,
           });
           const discovered = discovery.seeds[0];
           if (!discovered) throw new Error('Search found no new supported prospect. Refine the brief or enter a name.');
@@ -233,6 +235,7 @@ export async function POST(req: Request, { params }: RouteCtx) {
           store,
           searchProvider,
           llmProvider,
+          existingEntries: existingForLearning,
           onProgress,
         });
         onProgress({ stage: 'saving', message: 'Saving to project' });
@@ -296,6 +299,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
         finalNote,
         parsed.data.relationship_status,
         parsed.data.lead_status,
+        parsed.data.rating,
       );
       if (access.allowFileFallback) {
         try {
@@ -306,6 +310,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
             finalNote,
             parsed.data.relationship_status,
             parsed.data.lead_status,
+            parsed.data.rating,
           );
           if (!updated && fileUpdated) {
             updated = fileUpdated;
@@ -324,6 +329,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
         finalNote,
         parsed.data.relationship_status,
         parsed.data.lead_status,
+        parsed.data.rating,
       );
     }
   } else if (access.allowFileFallback) {
@@ -334,6 +340,7 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
       finalNote,
       parsed.data.relationship_status,
       parsed.data.lead_status,
+      parsed.data.rating,
     );
   } else {
     throw new Error('The authoritative database is unavailable.');

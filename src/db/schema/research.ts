@@ -156,6 +156,7 @@ export const campaignProspects = pgTable(
     researchStatus: varchar('research_status', { length: 32 }).notNull(),
     engagementStatus: varchar('engagement_status', { length: 32 }).notNull().default('not_started'),
     leadStatus: varchar('lead_status', { length: 32 }).notNull().default('to_review'),
+    leadRating: smallint('lead_rating'),
     fitSummary: text('fit_summary'),
     customFields: jsonb('custom_fields').$type<JsonObject>().notNull().default(sql`'{}'::jsonb`),
     reviewNotes: text('review_notes'),
@@ -209,6 +210,10 @@ export const campaignProspects = pgTable(
     check(
       'campaign_prospects_lead_status_check',
       sql`${table.leadStatus} in ('to_review', 'personalized', 'sent', 'engaged', 'qualified', 'more_research', 'rejected')`,
+    ),
+    check(
+      'campaign_prospects_lead_rating_check',
+      sql`${table.leadRating} is null or (${table.leadRating} >= 1 and ${table.leadRating} <= 10)`,
     ),
     check(
       'campaign_prospects_rejection_reason_check',

@@ -223,6 +223,7 @@ export async function POST(req: Request): Promise<Response> {
                 entry.seed?.website ?? '',
                 entry.record?.websites?.[0]?.url ?? '',
               ]),
+              existingEntries,
             });
             const discovered = discovery.seeds[0];
             if (!discovered) {
@@ -242,6 +243,7 @@ export async function POST(req: Request): Promise<Response> {
             store: isolatedStore,
             searchProvider,
             llmProvider,
+            existingEntries,
             onProgress,
           });
           entry.batch_id = batchId;
@@ -283,6 +285,7 @@ export async function POST(req: Request): Promise<Response> {
               e.seed?.website ?? '',
               e.record?.websites?.[0]?.url ?? '',
             ]),
+            existingEntries: currentEntries,
             iteration,
           });
           iteration += 1;
@@ -313,6 +316,7 @@ export async function POST(req: Request): Promise<Response> {
                 store: isolatedStore,
                 searchProvider,
                 llmProvider,
+                existingEntries: currentEntries,
                 onProgress: (p) =>
                   send({
                     type: 'progress',

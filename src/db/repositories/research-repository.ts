@@ -191,6 +191,7 @@ export async function listResearch(
     researchStatus: any;
     engagementStatus: any;
     leadStatus?: string | null;
+    leadRating?: number | null;
     reviewNotes: string | null;
     reviewedAt: Date;
   }>;
@@ -202,6 +203,7 @@ export async function listResearch(
         researchStatus: campaignProspects.researchStatus,
         engagementStatus: campaignProspects.engagementStatus,
         leadStatus: campaignProspects.leadStatus,
+        leadRating: campaignProspects.leadRating,
         reviewNotes: campaignProspects.reviewNotes,
         reviewedAt: campaignProspects.updatedAt,
       })
@@ -212,7 +214,12 @@ export async function listResearch(
       .where(and(eq(researchRuns.campaignId, campaignId), eq(jobs.workspaceId, actor.workspaceId)))
       .orderBy(campaignProspects.id, desc(researchResults.createdAt));
   } catch (err: any) {
-    if (err && (err.code === '42703' || String(err.message).includes('lead_status'))) {
+    if (
+      err &&
+      (err.code === '42703' ||
+        String(err.message).includes('lead_status') ||
+        String(err.message).includes('lead_rating'))
+    ) {
       rows = await database
         .selectDistinctOn([campaignProspects.id], {
           metadata: researchResults.metadata,
@@ -239,11 +246,17 @@ export async function listResearch(
       row.engagementStatus === 'sent'
         ? 'contacted'
         : entry.relationship_status ?? null;
+    const rawRating = row.leadRating ?? entry.lead_rating ?? entry.review?.rating ?? null;
+    const resolvedRating =
+      typeof rawRating === 'number' && rawRating >= 1 && rawRating <= 10
+        ? Math.round(rawRating)
+        : null;
     const reviewObj = {
       project_id: campaignId,
       record_id: entry.record.record_id,
       status: reviewForResearchStatus(row.researchStatus),
       note: row.reviewNotes,
+      rating: resolvedRating,
       reviewed_at: row.reviewedAt.toISOString(),
       reviewed_by: row.researchStatus === 'review_required' ? 'system' : 'user',
     };
@@ -263,6 +276,7 @@ export async function listResearch(
       ...entry,
       relationship_status: resolvedRelationshipStatus,
       lead_status: resolvedLeadStatus,
+      lead_rating: resolvedRating,
       review: reviewObj,
     }];
   }).sort((left, right) => Date.parse(right.record.researched_at) - Date.parse(left.record.researched_at));
@@ -920,9 +934,18 @@ export async function updateResearchReview(
   note: string | null,
   relationshipStatus?: string | null,
   leadStatus?: LeadStatus | null,
-  database: MarcomDatabase = getDatabase(),
+  ratingOrDatabase?: number | null | MarcomDatabase,
+  maybeDatabase?: MarcomDatabase,
 ): Promise<ResearchEntry | null> {
   if (!UUID_REGEX.test(campaignId)) return null;
+  const rating: number | null | undefined =
+    typeof ratingOrDatabase === 'number' || ratingOrDatabase === null
+      ? ratingOrDatabase
+      : undefined;
+  const database: MarcomDatabase =
+    typeof ratingOrDatabase === 'object' && ratingOrDatabase !== null
+      ? ratingOrDatabase
+      : (maybeDatabase ?? getDatabase());
   return database.transaction(async (transaction) => {
     const [row] = await transaction
       .select({ result: researchResults, campaignProspect: campaignProspects })
@@ -936,11 +959,18 @@ export async function updateResearchReview(
     const entry = readEntry(row.result.metadata);
     if (!entry) return null;
     const now = new Date();
+    const nextRating =
+      rating !== undefined
+        ? rating !== null && rating >= 1 && rating <= 10
+          ? Math.round(rating)
+          : null
+        : (row.campaignProspect.leadRating ?? entry.lead_rating ?? entry.review?.rating ?? null);
     const review = {
       project_id: campaignId,
       record_id: recordId,
       status,
       note: note?.trim() || null,
+      rating: nextRating,
       reviewed_at: now.toISOString(),
       reviewed_by: 'user',
     };
@@ -965,6 +995,7 @@ export async function updateResearchReview(
       ...entry,
       relationship_status: nextRelationshipStatus,
       lead_status: nextLeadStatus,
+      lead_rating: nextRating,
       review,
     };
     await transaction.update(campaignProspects).set({
@@ -978,6 +1009,7 @@ export async function updateResearchReview(
               ? 'not_started'
               : row.campaignProspect.engagementStatus,
       leadStatus: nextLeadStatus,
+      leadRating: nextRating,
       reviewNotes: review.note,
       rejectionReason: status === 'rejected' ? review.note : null,
       shortlistedAt: status === 'shortlisted' ? now : null,
@@ -1000,6 +1032,7 @@ export async function updateResearchReview(
         status,
         relationshipStatus: nextRelationshipStatus,
         leadStatus: nextLeadStatus,
+        leadRating: nextRating,
       },
     });
     return updatedEntry;

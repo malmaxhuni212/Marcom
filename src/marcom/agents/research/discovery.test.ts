@@ -10,6 +10,11 @@ import { buildContactQueries, isOrganisationProspect, runResearchAgent } from '.
 import { normalizeAndQA } from './qa';
 import { resolveResearchSourcePreferences } from './source-preferences';
 import {
+  buildDiscoveryLearningPromptContext,
+  buildResearchAgentLearningPromptBlock,
+  computeSearchSystemRatingSummary,
+} from './search-learning';
+import {
   contactSummary,
   contactsOf,
   draftTargets,
@@ -781,4 +786,115 @@ test('normalizeAndQA scales fractional and 1-10 fit scores correctly', () => {
   assert.equal(res5.record.fit?.band, 'highly_relevant');
   assert.match(res5.record.fit?.rationale || '', /Matches qualification criteria/);
   assert.doesNotMatch(res5.record.fit?.rationale || '', /No contact information/);
+});
+
+test('1-10 lead ratings compute MARCOM Search System Score and train next discovery & research prompts', async () => {
+  const target = brief.targets[0]!;
+  const makeRatedEntry = (
+    id: string,
+    name: string,
+    role: string,
+    org: string,
+    rating: number,
+    note: string,
+  ) =>
+    ({
+      record: {
+        research_record_version: '1.1' as const,
+        record_id: id,
+        project_id: 'proj-1',
+        brief_target_id: target.id,
+        identity: { name, entity_kind: 'person' as const, identity_verified: true },
+        target_type: target.target_type,
+        role,
+        organisation: org,
+        country: 'United Kingdom',
+        location: 'London, UK',
+        websites: [{ url: `https://${id}.co.uk`, type: 'author' as const, title: name }],
+        social_profiles: [],
+        public_contact: [],
+        background: [],
+        work_and_projects: ['Published award-winning novel'],
+        achievements: [],
+        industry_activity: [],
+        qualification_assessment: [],
+        reason_for_relevance: note,
+        fit: { score: rating * 10, band: rating >= 7 ? ('highly_relevant' as const) : ('weak' as const), rationale: note },
+        summary: note,
+        evidence: [],
+        sources: [],
+        unknowns: [],
+        contradictions: [],
+        research_confidence: 'high' as const,
+        matched_prospect_id: null,
+        researched_at: new Date().toISOString(),
+        research_agent_version: '1.0',
+      },
+      seed: { name, role, organisation: org },
+      qa: { status: 'passed' as const, issues: [] },
+      relationship_status: null,
+      lead_status: rating >= 7 ? ('sent' as const) : ('rejected' as const),
+      lead_rating: rating,
+      model: 'test',
+      searches: [],
+      search_provider: 'test',
+      search_request_ids: [],
+      search_usage: { requests: 1, estimated_cost_usd: 0, latency_ms: 1 },
+      search_warnings: [],
+      review: {
+        project_id: 'proj-1',
+        record_id: id,
+        status: rating >= 7 ? ('shortlisted' as const) : ('rejected' as const),
+        note,
+        rating,
+        reviewed_at: new Date().toISOString(),
+        reviewed_by: 'user',
+      },
+    });
+
+  const highLead = makeRatedEntry(
+    'rec-high',
+    'Clara Literary',
+    'Literary Fiction Author',
+    'Penguin UK',
+    9,
+    'Published literary fiction novelist with active UK readership',
+  );
+  const lowLead = makeRatedEntry(
+    'rec-low',
+    'Bob Technical',
+    'Corporate Ghostwriter',
+    'B2B Manuals Ltd',
+    2,
+    'Only writes B2B technical manuals, not creative literature',
+  );
+
+  const summary = computeSearchSystemRatingSummary([highLead, lowLead], target.target_type);
+  assert.equal(summary.ratedCount, 2);
+  assert.equal(summary.averageRating, 5.5);
+  assert.equal(summary.highFitCount, 1);
+  assert.equal(summary.lowFitCount, 1);
+  assert.equal(summary.positiveExemplars[0]?.name, 'Clara Literary');
+  assert.equal(summary.negativeExemplars[0]?.name, 'Bob Technical');
+
+  // Next discovery query incorporates learned positive role from 9/10 rated lead
+  const learnedQuery = buildDiscoveryQuery({
+    brief,
+    target,
+    iteration: 0,
+    existingEntries: [highLead, lowLead],
+  });
+  assert.match(learnedQuery.query, /Literary Fiction Author/);
+
+  // Discovery LLM prompt includes positive (7-10) and negative (1-4) exemplars
+  const promptCtx = buildDiscoveryLearningPromptContext(summary);
+  assert.ok(promptCtx);
+  assert.equal(promptCtx.find_more_like_these_high_rated_leads?.[0]?.name, 'Clara Literary');
+  assert.equal(promptCtx.avoid_leads_similar_to_these_low_rated_leads?.[0]?.name, 'Bob Technical');
+
+  // Research Agent prompt block includes both positive and negative rating guidance
+  const agentBlock = buildResearchAgentLearningPromptBlock([highLead, lowLead], target.target_type);
+  assert.ok(agentBlock);
+  assert.match(agentBlock, /\[9\/10\] Clara Literary/);
+  assert.match(agentBlock, /\[2\/10\] Bob Technical/);
 });
