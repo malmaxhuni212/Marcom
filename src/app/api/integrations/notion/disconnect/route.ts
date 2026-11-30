@@ -6,7 +6,7 @@ import {
 } from '@/marcom/integrations/notion/store';
 
 export async function POST(req: Request) {
-  const access = await authorizeApiRequest(req, { allowGuest: true });
+  const access = await authorizeApiRequest(req, { allowGuest: true, permission: 'notion:manage' });
   if (!access.ok) return access.response;
 
   try {
@@ -21,7 +21,7 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  const access = await authorizeApiRequest(req, { allowGuest: true });
+  const access = await authorizeApiRequest(req, { allowGuest: true, permission: 'notion:manage' });
   if (!access.ok) return access.response;
 
   try {

@@ -90,7 +90,16 @@ const TONES: Record<Activity['tone'], { box: string; iconBox: string; body: stri
 };
 
 function TodayContent({ bundle }: { bundle: ProjectBundle }) {
-  const { openResearch, researchRun, activeId } = useWorkspace();
+  const {
+    openResearch,
+    openShareProject,
+    researchRun,
+    activeId,
+    activeProject,
+    activeProjectRole,
+    capabilities,
+    isGuest,
+  } = useWorkspace();
   const brief = bundle.project.structured_brief;
   const targets = brief?.targets ?? [];
   const research = bundle.research;
@@ -181,6 +190,18 @@ function TodayContent({ bundle }: { bundle: ProjectBundle }) {
           <div className="flex flex-wrap items-center gap-3">
             <h1 className={`${serif} m-0 text-[32px] leading-[1.15]`}>{bundle.project.name}</h1>
             <Pill bg="#133524" fg="#5BD69A"><span className="h-1.5 w-1.5 rounded-full bg-[#5BD69A]" />{bundle.project.status === 'paused' ? 'Paused' : bundle.project.status === 'completed' ? 'Completed' : 'Active'}</Pill>
+            {!isGuest && activeProject && (
+              activeProject.isShared ? (
+                <Pill bg="#26224A" fg="#CFC8FF">
+                  <Icon name="users" size={11} />
+                  Shared · {activeProject.memberCount ?? 2}
+                </Pill>
+              ) : (
+                <Pill bg="#12313A" fg="#9BE6EE">
+                  Personal
+                </Pill>
+              )
+            )}
           </div>
           {(lastRun || bundle.project.configuration_updated_at) && (
             <span className="text-[13px] text-[#8A909C]">
@@ -192,9 +213,31 @@ function TodayContent({ bundle }: { bundle: ProjectBundle }) {
             Goal, audiences & objectives <Icon name="chevronRight" size={14} stroke={2.2} />
           </Link>
         </div>
-        <button type="button" disabled={running} onClick={() => openResearch()} className={`${btnSecondary} h-11`}>
-          <Icon name="search" size={16} /> {running ? 'Research running…' : 'Run research'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {!isGuest && activeProject && (
+            <button
+              type="button"
+              onClick={() => openShareProject(activeProject)}
+              className={`inline-flex h-11 items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold transition ${
+                activeProjectRole === 'owner'
+                  ? 'border-[#2E6B75] bg-[#12313A] text-[#9BE6EE] hover:border-[#5ED3DF] hover:bg-[#173D48] hover:text-white'
+                  : 'border-[#3B3577] bg-[#26224A] text-[#CFC8FF] hover:border-[#5A52A8]'
+              }`}
+            >
+              <Icon name={activeProjectRole === 'owner' ? 'userPlus' : 'users'} size={15} />
+              {activeProjectRole === 'owner'
+                ? activeProject.isShared
+                  ? 'Invite users'
+                  : 'Share project'
+                : 'View members'}
+            </button>
+          )}
+          {capabilities.canEdit && (
+            <button type="button" disabled={running} onClick={() => openResearch()} className={`${btnSecondary} h-11`}>
+              <Icon name="search" size={16} /> {running ? 'Research running…' : 'Run research'}
+            </button>
+          )}
+        </div>
       </section>
 
       <section aria-label="Your next step" className={`${card} flex flex-wrap gap-7 rounded-3xl p-7`}>

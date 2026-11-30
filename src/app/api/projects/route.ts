@@ -5,11 +5,14 @@ import { listResearch as listFileResearch } from '@/marcom/memory/research-store
 import { listPersonalizations as listDbPersonalizations } from '@/db/repositories/personalization-repository';
 import { listPersonalizations as listFilePersonalizations } from '@/marcom/memory/personalization-store';
 import { Project } from '@/types';
-import { archiveCampaign, listCampaigns } from '@/db/repositories/campaign-repository';
+import {
+  archiveCampaign,
+  listAccessibleCampaigns,
+  type AccessibleCampaignItem,
+} from '@/db/repositories/campaign-repository';
 import { LOCAL_WORKSPACE_ID } from '@/db/local-actor';
 import { JsonFileMemoryStore } from '@/marcom/memory/store';
-import type { ProjectMemory } from '@/marcom/memory/types';
-import { authorizeApiRequest } from '@/auth/access';
+import { authorizeApiRequest, authorizeCampaignRequest } from '@/auth/access';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -20,7 +23,7 @@ export async function GET(req: Request) {
   const access = await authorizeApiRequest(req);
   if (!access.ok) return access.response;
   try {
-    let projectMemories: ProjectMemory[] = [];
+    let accessibleItems: AccessibleCampaignItem[] = [];
     let isDb = false;
     const actor = access.actor;
 
@@ -29,25 +32,32 @@ export async function GET(req: Request) {
 
     if (isDatabaseConfigured()) {
       try {
-        projectMemories = await listCampaigns(actor);
+        accessibleItems = await listAccessibleCampaigns(actor);
         isDb = true;
       } catch (e) {
         console.warn('Database error in GET /api/projects, falling back to JSON memory:', e);
       }
     }
 
-    if (isSharedPilotWorkspace && (!projectMemories || projectMemories.length === 0)) {
+    if (isSharedPilotWorkspace && accessibleItems.length === 0) {
       try {
         const store = new JsonFileMemoryStore();
-        projectMemories = store.projects();
+        accessibleItems = store.projects().map((project) => ({
+          project,
+          ownerWorkspaceId: actor.workspaceId,
+          role: 'owner' as const,
+          isShared: false,
+          memberCount: 1,
+        }));
       } catch (e) {
         console.warn('Memory store read error in GET /api/projects:', e);
-        projectMemories = [];
+        accessibleItems = [];
       }
     }
 
-    // Map ProjectMemory to the UI Project type
-    const mappedProjects = await Promise.all((projectMemories || []).map(async (pm) => {
+    // Map AccessibleCampaignItem to the UI Project type
+    const mappedProjects = await Promise.all((accessibleItems || []).map(async (item) => {
+      const pm = item.project;
       try {
         if (!pm || !pm.project_id) return null;
         let icon = '📁';
@@ -62,13 +72,14 @@ export async function GET(req: Request) {
         else if (lower.includes('hire') || lower.includes('recruit') || lower.includes('talent')) { icon = '🎯'; accentColor = 'amber'; }
         else if (lower.includes('partner') || lower.includes('sales')) { icon = '🤝'; accentColor = 'blue'; }
 
-        let research = listFileResearch(pm.project_id) || [];
-        let personalizations = listFilePersonalizations(pm.project_id) || [];
+        let research = isSharedPilotWorkspace ? listFileResearch(pm.project_id) || [] : [];
+        let personalizations = isSharedPilotWorkspace ? listFilePersonalizations(pm.project_id) || [] : [];
 
         if (isDb && actor && UUID_REGEX.test(pm.project_id)) {
           try {
-            const dbResearch = await listDbResearch(actor, pm.project_id);
-            const dbPersonalizations = await listDbPersonalizations(actor, pm.project_id);
+            const scopedActor = { ...actor, workspaceId: item.ownerWorkspaceId };
+            const dbResearch = await listDbResearch(scopedActor, pm.project_id);
+            const dbPersonalizations = await listDbPersonalizations(scopedActor, pm.project_id);
             if ((dbResearch && dbResearch.length > 0) || (dbPersonalizations && dbPersonalizations.length > 0)) {
               research = dbResearch || [];
               personalizations = dbPersonalizations || [];
@@ -100,6 +111,9 @@ export async function GET(req: Request) {
           status,
           accentColor,
           icon,
+          isShared: item.isShared,
+          memberCount: item.memberCount,
+          role: item.role,
         } satisfies Project;
       } catch (pmError) {
         console.warn('Error formatting project for list:', pmError);
@@ -119,15 +133,12 @@ export async function GET(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const access = await authorizeApiRequest(req);
+  const { searchParams } = new URL(req.url);
+  const id = searchParams.get('id') ?? '';
+
+  const access = await authorizeCampaignRequest(req, id, { permission: 'campaign:delete' });
   if (!access.ok) return access.response;
   try {
-    const { searchParams } = new URL(req.url);
-    const id = searchParams.get('id');
-
-    if (!id) {
-      return NextResponse.json({ error: 'Project ID is required' }, { status: 400 });
-    }
 
     let deletedFromDb = false;
 

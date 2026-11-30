@@ -43,7 +43,7 @@ export async function GET(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const access = await authorizeApiRequest(req, { allowGuest: true });
+  const access = await authorizeApiRequest(req, { allowGuest: true, permission: 'notion:manage' });
   if (!access.ok) return access.response;
 
   try {

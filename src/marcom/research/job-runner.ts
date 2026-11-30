@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { runResearchAgent } from '@/marcom/agents/research/agent';
 import { discoverProspectSeeds } from '@/marcom/agents/research/discovery';
-import { GroqProvider } from '@/marcom/llm/groq-provider';
+import { resolveResearchProviders } from '@/marcom/ai/provider-factory';
+import { resolveAiTierForActor } from '@/marcom/ai/tier';
 import { createServerMemoryStore } from '@/marcom/memory/server-store';
 import type { ProspectSeed } from '@/marcom/schemas/research-record';
-import { readSearchConfiguration, resolveSearchProvider } from '@/marcom/search/registry';
 import {
   findDuplicate,
   listResearch,
@@ -120,7 +120,11 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
       );
     }
 
-    const llmProvider = new GroqProvider({
+    const aiTier = await resolveAiTierForActor({
+      isGuest: false,
+      actor: claimed.actor,
+    });
+    const { llmProvider, searchProvider } = resolveResearchProviders(aiTier, {
       onWait: (seconds) => {
         void heartbeatResearchJob(
           claimed.jobId,
@@ -133,8 +137,6 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
         });
       },
     });
-    const searchConfig = readSearchConfiguration();
-    const searchProvider = resolveSearchProvider(searchConfig, llmProvider);
     claimed.progress.searchProvider = searchProvider.key;
 
     if (

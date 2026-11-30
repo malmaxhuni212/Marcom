@@ -7,7 +7,7 @@ import { listResearch as listFileResearch } from '@/marcom/memory/research-store
 import { StructuredBriefSchema } from '@/marcom/schemas/structured-brief';
 import { validateResearchReadyConfiguration } from '@/marcom/validation/campaign-configuration';
 import { summarizeResearch } from '@/marcom/research/review';
-import { authorizeApiRequest } from '@/auth/access';
+import { authorizeCampaignRequest } from '@/auth/access';
 import {
   CampaignNotFoundError,
   CampaignVersionConflictError,
@@ -28,9 +28,9 @@ export const runtime = 'nodejs';
 
 /** Project detail: project memory (incl. structured brief) + saved research entries. */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id } = await params;
+  const access = await authorizeCampaignRequest(req, id);
+  if (!access.ok) return access.response;
   let project = null;
   let research: ResearchEntry[] = [];
 
@@ -75,9 +75,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
 /** Replace the human-reviewed campaign configuration using optimistic concurrency. */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id } = await params;
+  const access = await authorizeCampaignRequest(req, id, { permission: 'campaign:write' });
+  if (!access.ok) return access.response;
   const parsed = UpdateConfigurationSchema.safeParse(await req.json());
   if (!parsed.success) {
     return NextResponse.json(
@@ -143,10 +143,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 }
 
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
-  const access = await authorizeApiRequest(req);
+  const { id } = await params;
+  const access = await authorizeCampaignRequest(req, id, { permission: 'campaign:delete' });
   if (!access.ok) return access.response;
   try {
-    const { id } = await params;
     if (!id) {
       return NextResponse.json({ error: 'Project ID is required' }, { status: 400 });
     }

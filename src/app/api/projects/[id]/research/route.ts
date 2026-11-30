@@ -1,12 +1,13 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createServerMemoryStore, readCampaignMemory } from '@/marcom/memory/server-store';
-import { GroqProvider } from '@/marcom/llm/groq-provider';
+import { resolveResearchProviders } from '@/marcom/ai/provider-factory';
+import { resolveAiTierForActor } from '@/marcom/ai/tier';
+import type { LLMProvider } from '@/marcom/llm/provider';
 import { pickTarget, runResearchAgent, type ResearchProgress } from '@/marcom/agents/research/agent';
 import { discoverProspectSeeds } from '@/marcom/agents/research/discovery';
-import { resolveSearchProvider } from '@/marcom/search/registry';
 import type { SearchProvider } from '@/marcom/search/provider';
-import { authorizeApiRequest } from '@/auth/access';
+import { authorizeCampaignRequest } from '@/auth/access';
 import { completeResearchRun, deleteResearch, deleteMultipleResearch, deleteBatchResearch, deleteProjectResearch, findDuplicate, getNextBatchInfo, listResearch, saveResearch, startResearchRun, updateResearchReview } from '@/db/repositories/research-repository';
 import { ReviewStatusSchema, type ProspectSeed, type ResearchEntry } from '@/marcom/schemas/research-record';
 import { LeadStatusSchema } from '@/marcom/research/status';
@@ -53,9 +54,9 @@ function searchableText(entry: ResearchEntry): string {
 
 /** Paginated prospect review results for one campaign. */
 export async function GET(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId);
+  if (!access.ok) return access.response;
   const project = await readCampaignMemory(access.actor, projectId, access.allowFileFallback);
   if (!project) return NextResponse.json({ error: 'Project not found' }, { status: 404 });
 
@@ -142,9 +143,9 @@ export async function GET(req: Request, { params }: RouteCtx) {
  *   {"type":"error","error":"...","code":"duplicate|..."}
  */
 export async function POST(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId, { permission: 'research:write' });
+  if (!access.ok) return access.response;
   const body = await req.json().catch(() => ({}));
 
   const seed: ProspectSeed = {
@@ -168,11 +169,16 @@ export async function POST(req: Request, { params }: RouteCtx) {
     return NextResponse.json({ error: 'Project or structured brief not found' }, { status: 404 });
   }
 
-  let llmProvider: GroqProvider;
+  let llmProvider: LLMProvider;
   let searchProvider: SearchProvider;
   try {
-    llmProvider = new GroqProvider();
-    searchProvider = resolveSearchProvider(undefined, llmProvider);
+    const aiTier = await resolveAiTierForActor({
+      isGuest: access.isGuest,
+      actor: access.authenticatedActor ?? access.actor,
+    });
+    const resolvedProviders = resolveResearchProviders(aiTier);
+    llmProvider = resolvedProviders.llmProvider;
+    searchProvider = resolvedProviders.searchProvider;
   } catch (error) {
     return NextResponse.json({ error: (error as Error).message }, { status: 500 });
   }
@@ -273,9 +279,9 @@ export async function POST(req: Request, { params }: RouteCtx) {
 
 /** Persist one human G3-style review decision. */
 export async function PATCH(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId, { permission: 'research:write' });
+  if (!access.ok) return access.response;
   const parsed = ReviewDecisionSchema.safeParse(await req.json());
   if (!parsed.success) {
     return NextResponse.json({ error: 'The review decision is invalid.' }, { status: 400 });
@@ -363,9 +369,9 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
 }
 
 export async function DELETE(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId, { permission: 'research:delete' });
+  if (!access.ok) return access.response;
   const url = new URL(req.url);
   const recordId = url.searchParams.get('recordId');
   const batchId = url.searchParams.get('batchId') || url.searchParams.get('batch');

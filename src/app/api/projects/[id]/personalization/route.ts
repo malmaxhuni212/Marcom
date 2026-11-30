@@ -9,7 +9,9 @@ import {
   listResearch as listFileResearch,
   updateResearchReview as updateFileResearchReview,
 } from '@/marcom/memory/research-store';
-import { authorizeApiRequest } from '@/auth/access';
+import { authorizeCampaignRequest } from '@/auth/access';
+import { resolvePersonalizationProviders } from '@/marcom/ai/provider-factory';
+import { resolveAiTierForActor } from '@/marcom/ai/tier';
 import {
   deletePersonalization as deleteDbPersonalization,
   getPersonalization as getDbPersonalization,
@@ -663,9 +665,9 @@ function createEntryEnricher(allResearch: ResearchEntry[]) {
 }
 
 export async function GET(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId);
+  if (!access.ok) return access.response;
   const store = await createServerMemoryStore(access.actor, access.allowFileFallback);
   const actor = access.actor;
   const project = store.projects().find((p) => p.project_id === projectId || p.aliases?.includes(projectId));
@@ -739,9 +741,9 @@ export async function GET(req: Request, { params }: RouteCtx) {
 }
 
 export async function POST(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId, { permission: 'personalization:write' });
+  if (!access.ok) return access.response;
   const store = await createServerMemoryStore(access.actor, access.allowFileFallback);
   const actor = access.actor;
   const project = store.projects().find((p) => p.project_id === projectId || p.aliases?.includes(projectId));
@@ -816,6 +818,12 @@ export async function POST(req: Request, { params }: RouteCtx) {
       { status: 400 },
     );
   }
+
+  const aiTier = await resolveAiTierForActor({
+    isGuest: access.isGuest,
+    actor: access.authenticatedActor ?? access.actor,
+  });
+  const { strategistProvider, writerProvider } = resolvePersonalizationProviders(aiTier);
 
   const results: PersonalizationEntry[] = [];
   const errors: { record_id: string; error: string }[] = [];
@@ -893,6 +901,8 @@ export async function POST(req: Request, { params }: RouteCtx) {
         },
         leadSettings: resolvedLeadSettings,
         store,
+        strategistProvider,
+        writerProvider,
         force: true,
         rewriteFeedback,
         previousCopy: existing?.copy ?? null,
@@ -1029,9 +1039,9 @@ export async function POST(req: Request, { params }: RouteCtx) {
 
 /** Human review decisions, draft edits, category templates, and per-lead personalization settings */
 export async function PATCH(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId, { permission: 'personalization:write' });
+  if (!access.ok) return access.response;
   const body = await req.json().catch(() => ({}));
   const recordId = typeof body.recordId === 'string' ? body.recordId : body.record_id;
   const { copy, status, reviewer_note } = body;
@@ -1230,9 +1240,9 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
 
 /** Save campaign outreach settings (sender info, campaign facts, etc.) */
 export async function PUT(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId, { permission: 'personalization:write' });
+  if (!access.ok) return access.response;
   const body = await req.json().catch(() => ({}));
 
   try {
@@ -1253,9 +1263,9 @@ export async function PUT(req: Request, { params }: RouteCtx) {
 }
 
 export async function DELETE(req: Request, { params }: RouteCtx) {
-  const access = await authorizeApiRequest(req);
-  if (!access.ok) return access.response;
   const { id: projectId } = await params;
+  const access = await authorizeCampaignRequest(req, projectId, { permission: 'personalization:write' });
+  if (!access.ok) return access.response;
   const url = new URL(req.url);
   const recordId = url.searchParams.get('recordId');
 
