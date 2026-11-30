@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createServerMemoryStore, readCampaignMemory } from '@/marcom/memory/server-store';
-import { GroqProvider } from '@/marcom/llm/groq-provider';
+import { resolveResearchProviders } from '@/marcom/ai/provider-factory';
+import { resolveAiTierForActor } from '@/marcom/ai/tier';
+import type { LLMProvider } from '@/marcom/llm/provider';
 import { pickTarget, runResearchAgent, type ResearchProgress } from '@/marcom/agents/research/agent';
 import { discoverProspectSeeds } from '@/marcom/agents/research/discovery';
-import { resolveSearchProvider } from '@/marcom/search/registry';
 import type { SearchProvider } from '@/marcom/search/provider';
 import { authorizeCampaignRequest } from '@/auth/access';
 import { completeResearchRun, deleteResearch, deleteMultipleResearch, deleteBatchResearch, deleteProjectResearch, findDuplicate, getNextBatchInfo, listResearch, saveResearch, startResearchRun, updateResearchReview } from '@/db/repositories/research-repository';
@@ -167,11 +168,16 @@ export async function POST(req: Request, { params }: RouteCtx) {
     return NextResponse.json({ error: 'Project or structured brief not found' }, { status: 404 });
   }
 
-  let llmProvider: GroqProvider;
+  let llmProvider: LLMProvider;
   let searchProvider: SearchProvider;
   try {
-    llmProvider = new GroqProvider();
-    searchProvider = resolveSearchProvider(undefined, llmProvider);
+    const aiTier = await resolveAiTierForActor({
+      isGuest: access.isGuest,
+      actor: access.authenticatedActor ?? access.actor,
+    });
+    const resolvedProviders = resolveResearchProviders(aiTier);
+    llmProvider = resolvedProviders.llmProvider;
+    searchProvider = resolvedProviders.searchProvider;
   } catch (error) {
     return NextResponse.json({ error: (error as Error).message }, { status: 500 });
   }

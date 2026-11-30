@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { JsonFileMemoryStore } from '@/marcom/memory/store';
 import { analyzeBrief } from '@/marcom/agents/brief-analyzer/analyzer';
-import { GroqProvider } from '@/marcom/llm/groq-provider';
+import { resolveBriefAnalyzerProvider } from '@/marcom/ai/provider-factory';
+import { resolveAiTierForActor } from '@/marcom/ai/tier';
 import { retrieveMemoryContext } from '@/marcom/memory/retrieval';
 import { authorizeApiRequest } from '@/auth/access';
 import { setGuestCookie } from '@/auth/guest';
@@ -35,7 +36,11 @@ export async function POST(req: Request) {
 
     let provider;
     try {
-      provider = new GroqProvider();
+      const aiTier = await resolveAiTierForActor({
+        isGuest: access.isGuest,
+        actor: access.authenticatedActor ?? access.actor,
+      });
+      provider = resolveBriefAnalyzerProvider(aiTier);
     } catch (e) {
       console.error(e);
       return withGuestCookie(

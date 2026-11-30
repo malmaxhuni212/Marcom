@@ -16,7 +16,9 @@ import {
 import { runQueuedResearchJob } from '@/marcom/research/job-runner';
 import { safeResearchLog } from '@/marcom/research/safe-error';
 import { dispatchNetlifyResearchWorker } from '@/marcom/research/worker-dispatch';
-import { readSearchConfiguration, resolveSearchProvider } from '@/marcom/search/registry';
+import { readSearchConfiguration } from '@/marcom/search/registry';
+import { resolveResearchProviders } from '@/marcom/ai/provider-factory';
+import { resolveAiTierForActor } from '@/marcom/ai/tier';
 import { isDatabaseConfigured } from '@/db/env';
 import { JsonFileMemoryStore } from '@/marcom/memory/store';
 import {
@@ -24,7 +26,6 @@ import {
   listResearch as listFileResearch,
   saveResearch as saveFileResearch,
 } from '@/marcom/memory/research-store';
-import { GroqProvider } from '@/marcom/llm/groq-provider';
 import { discoverProspectSeeds } from '@/marcom/agents/research/discovery';
 import { runResearchAgent } from '@/marcom/agents/research/agent';
 
@@ -79,18 +80,33 @@ export async function POST(request: Request, { params }: RouteContext) {
   const targetId = typeof body.target_id === 'string' ? body.target_id.trim() : '';
   const idempotencyKey = request.headers.get('Idempotency-Key')?.trim() ?? '';
 
-  let searchConfig;
-  try {
-    searchConfig = readSearchConfiguration();
-  } catch (error) {
-    safeResearchLog('research.configuration.invalid', error);
-    return NextResponse.json(
-      { error: 'Research providers are not configured correctly.' },
-      { status: 500 },
-    );
-  }
+  const aiTier = await resolveAiTierForActor({
+    isGuest: access.isGuest,
+    actor: access.authenticatedActor ?? access.actor,
+  });
+  const hasPaidPerplexity =
+    aiTier === 'paid' && Boolean(process.env.PERPLEXITY_API_KEY?.trim());
 
-  const maximumResults = Math.min(50, searchConfig.SEARCH_MAX_RESULTS);
+  let searchConfig: ReturnType<typeof readSearchConfiguration> | undefined;
+  let searchProviderLabel = 'perplexity';
+  let maximumResults = 20;
+
+  if (hasPaidPerplexity) {
+    const rawMax = Number(process.env.SEARCH_MAX_RESULTS);
+    maximumResults = Number.isFinite(rawMax) ? Math.min(50, Math.max(1, Math.floor(rawMax))) : 25;
+  } else {
+    try {
+      searchConfig = readSearchConfiguration();
+      searchProviderLabel = searchConfig.SEARCH_PROVIDER;
+      maximumResults = Math.min(50, searchConfig.SEARCH_MAX_RESULTS);
+    } catch (error) {
+      safeResearchLog('research.configuration.invalid', error);
+      return NextResponse.json(
+        { error: 'Research providers are not configured correctly.' },
+        { status: 500 },
+      );
+    }
+  }
   if (!Number.isInteger(count) || count < 1 || count > maximumResults) {
     return NextResponse.json(
       { error: `count must be an integer between 1 and ${maximumResults}.` },
@@ -115,7 +131,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       failed: 0,
       status: 'queued',
       message: `Starting research for up to ${count} prospects...`,
-      searchProvider: searchConfig.SEARCH_PROVIDER,
+      searchProvider: searchProviderLabel,
       researchRunId: taskId,
     };
     localTasks.set(taskId, task);
@@ -139,14 +155,14 @@ export async function POST(request: Request, { params }: RouteContext) {
           return;
         }
 
-        const llmProvider = new GroqProvider({
+        const { llmProvider, searchProvider } = resolveResearchProviders(aiTier, {
+          searchConfig,
           onWait: (seconds) => {
             if (!task.cancelled) {
               task.message = `Waiting ${seconds}s for AI rate-limit window (${task.completed} of ${count} saved)…`;
             }
           },
         });
-        const searchProvider = resolveSearchProvider(searchConfig, llmProvider);
 
         let consecutiveEmpty = 0;
         let iteration = 0;
@@ -261,7 +277,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       count,
       targetId,
       idempotencyKey,
-      searchConfig.SEARCH_PROVIDER,
+      searchProviderLabel,
     );
   } catch (error) {
     if (error instanceof ResearchJobIdempotencyConflictError) {

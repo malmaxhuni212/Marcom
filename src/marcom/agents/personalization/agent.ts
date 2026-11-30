@@ -788,6 +788,8 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
   // -------------------------------------------------------------
   const strategistProvider: LLMProvider =
     options.strategistProvider ?? new GroqProvider({ model: strategistModel, pool: 'personalization' });
+  const writerProvider: LLMProvider =
+    options.writerProvider ?? new GroqProvider({ model: writerModel, pool: 'personalization' });
   const strategistPrompt = buildStrategistUserPrompt(
     brief,
     entry,
@@ -830,7 +832,10 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
       qa: null,
       auto_revisions: 0,
       lead_settings: resolvedLeadSettings ?? null,
-      models: { strategist: strategistModel, writer: writerModel },
+      models: {
+      strategist: strategistProvider.model ?? strategistModel,
+      writer: writerProvider.model ?? writerModel,
+    },
       timings_ms: { strategist: Date.now() - tStrategistStart, writer: 0 },
       generated_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -860,7 +865,10 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
       qa: null,
       auto_revisions: 0,
       lead_settings: resolvedLeadSettings ?? null,
-      models: { strategist: strategistModel, writer: writerModel },
+      models: {
+      strategist: strategistProvider.model ?? strategistModel,
+      writer: writerProvider.model ?? writerModel,
+    },
       timings_ms: { strategist: strategistTime, writer: 0 },
       generated_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
@@ -873,8 +881,6 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
   // -------------------------------------------------------------
   // MODEL 2: The Copywriter (with auto-correction loop)
   // -------------------------------------------------------------
-  const writerProvider: LLMProvider =
-    options.writerProvider ?? new GroqProvider({ model: writerModel, pool: 'personalization' });
   const baseWriterPrompt = buildWriterUserPrompt(
     strategy,
     entry,
@@ -962,7 +968,10 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
           qa: null,
           auto_revisions: autoRevisions,
           lead_settings: resolvedLeadSettings ?? null,
-          models: { strategist: strategistModel, writer: writerModel },
+          models: {
+      strategist: strategistProvider.model ?? strategistModel,
+      writer: writerProvider.model ?? writerModel,
+    },
           timings_ms: { strategist: strategistTime, writer: Date.now() - tWriterStart },
           generated_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
@@ -997,7 +1006,10 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
     qa: qaResult,
     auto_revisions: autoRevisions,
     lead_settings: resolvedLeadSettings ?? null,
-    models: { strategist: strategistModel, writer: writerModel },
+    models: {
+      strategist: strategistProvider.model ?? strategistModel,
+      writer: writerProvider.model ?? writerModel,
+    },
     timings_ms: { strategist: strategistTime, writer: writerTime },
     generated_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),

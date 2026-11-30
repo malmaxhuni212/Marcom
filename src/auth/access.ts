@@ -41,6 +41,7 @@ export type AuthorizedRequest = {
   ok: true;
   mode: AccessMode;
   actor: ActorContext;
+  authenticatedActor?: ActorContext;
   session: ValidSession | null;
   allowFileFallback: boolean;
   isGuest: boolean;
@@ -290,6 +291,7 @@ export async function authorizeCampaignRequest(
     return {
       ...baseAccess,
       actor: resolved.actor,
+      authenticatedActor: baseAccess.actor,
       allowFileFallback:
         baseAccess.allowFileFallback && resolved.campaignWorkspaceId === LOCAL_WORKSPACE_ID,
       campaignAccess: resolved,

@@ -10,6 +10,8 @@ import {
   updateResearchReview as updateFileResearchReview,
 } from '@/marcom/memory/research-store';
 import { authorizeCampaignRequest } from '@/auth/access';
+import { resolvePersonalizationProviders } from '@/marcom/ai/provider-factory';
+import { resolveAiTierForActor } from '@/marcom/ai/tier';
 import {
   deletePersonalization as deleteDbPersonalization,
   getPersonalization as getDbPersonalization,
@@ -817,6 +819,12 @@ export async function POST(req: Request, { params }: RouteCtx) {
     );
   }
 
+  const aiTier = await resolveAiTierForActor({
+    isGuest: access.isGuest,
+    actor: access.authenticatedActor ?? access.actor,
+  });
+  const { strategistProvider, writerProvider } = resolvePersonalizationProviders(aiTier);
+
   const results: PersonalizationEntry[] = [];
   const errors: { record_id: string; error: string }[] = [];
   let currentSettings = settings;
@@ -893,6 +901,8 @@ export async function POST(req: Request, { params }: RouteCtx) {
         },
         leadSettings: resolvedLeadSettings,
         store,
+        strategistProvider,
+        writerProvider,
         force: true,
         rewriteFeedback,
         previousCopy: existing?.copy ?? null,
