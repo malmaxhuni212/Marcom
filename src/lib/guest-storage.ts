@@ -569,6 +569,7 @@ export async function updateGuestResearchReview(
   note: string | null,
   relationshipStatus?: string | null,
   leadStatus?: LeadStatus | null,
+  rating?: number | null,
 ): Promise<ResearchEntry | null> {
   const campaign = await getStoredGuestCampaign(projectId);
   if (!campaign) return null;
@@ -587,11 +588,18 @@ export async function updateGuestResearchReview(
         : status !== 'shortlisted'
           ? null
           : entry.relationship_status ?? null;
+    const nextRating =
+      rating !== undefined
+        ? rating !== null && rating >= 1 && rating <= 10
+          ? Math.round(rating)
+          : null
+        : (entry.lead_rating ?? entry.review?.rating ?? null);
     const review = {
       project_id: projectId,
       record_id: recordId,
       status,
       note,
+      rating: nextRating,
       reviewed_at: now,
       reviewed_by: 'guest',
     };
@@ -606,6 +614,7 @@ export async function updateGuestResearchReview(
       ...entry,
       relationship_status: nextRelationshipStatus,
       lead_status: nextLeadStatus,
+      lead_rating: nextRating,
       review,
     };
     return updated;

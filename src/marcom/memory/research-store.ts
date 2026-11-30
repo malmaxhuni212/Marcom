@@ -122,6 +122,7 @@ export function updateResearchReview(
   note: string | null,
   relationshipStatus?: string | null,
   leadStatus?: LeadStatus | null,
+  rating?: number | null,
 ): ResearchEntry | null {
   const entries = listResearch(projectId);
   const index = entries.findIndex((entry) => entry.record.record_id === recordId);
@@ -137,11 +138,18 @@ export function updateResearchReview(
       : status !== 'shortlisted'
         ? null
         : current.relationship_status ?? null;
+  const nextRating =
+    rating !== undefined
+      ? rating !== null && rating >= 1 && rating <= 10
+        ? Math.round(rating)
+        : null
+      : (current.lead_rating ?? current.review?.rating ?? null);
   const review = {
     project_id: projectId,
     record_id: recordId,
     status,
     note: note?.trim() || null,
+    rating: nextRating,
     reviewed_at: new Date().toISOString(),
     reviewed_by: 'user',
   };
@@ -156,6 +164,7 @@ export function updateResearchReview(
     ...current,
     relationship_status: nextRelationshipStatus,
     lead_status: nextLeadStatus,
+    lead_rating: nextRating,
     review,
   };
   entries[index] = updated;

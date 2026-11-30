@@ -16,6 +16,7 @@ export async function saveDecision(
   note: string | null,
   relationshipStatus?: 'contacted' | 'engaged' | 'qualified' | 'none' | null,
   leadStatus?: LeadStatus | null,
+  rating?: number | null,
 ) {
   const response = await authenticatedFetch(`/api/projects/${projectId}/research`, {
     method: 'PATCH',
@@ -26,6 +27,7 @@ export async function saveDecision(
       note: note?.trim() || null,
       ...(relationshipStatus !== undefined ? { relationship_status: relationshipStatus } : {}),
       ...(leadStatus !== undefined && leadStatus !== null ? { lead_status: leadStatus } : {}),
+      ...(rating !== undefined ? { rating } : {}),
     }),
   });
   const data = await response.json().catch(() => ({}));

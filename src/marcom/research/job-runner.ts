@@ -190,6 +190,7 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
           llmProvider,
           existingNames: existing.flatMap((entry) => [entry.seed.name, entry.record.identity.name ?? '']),
           existingUrls: existing.flatMap((entry) => [entry.seed.website ?? '', entry.record.websites?.[0]?.url ?? '']),
+          existingEntries: existing,
           iteration,
         });
         iteration += 1;
@@ -237,7 +238,8 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
         return { status: 'cancelled' };
       }
 
-      if (findDuplicate(await listResearch(claimed.actor, claimed.campaignId), seed)) {
+      const currentEntries = await listResearch(claimed.actor, claimed.campaignId);
+      if (findDuplicate(currentEntries, seed)) {
         duplicatesSkipped += 1;
         continue;
       }
@@ -251,6 +253,7 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
           store,
           searchProvider,
           llmProvider,
+          existingEntries: currentEntries,
           onProgress: ({ message }) => {
             const formatted = completed > 0
               ? `[${completed}/${claimed.payload.requestedCount} saved] ${message}`
