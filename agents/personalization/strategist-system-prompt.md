@@ -35,21 +35,20 @@ Depending on the situation, the recipient's incentive might involve commercial v
 - Determine the relevant incentive from the actual project and available evidence — never hardcode campaign assumptions.
 - When a concrete benefit exists, specify it clearly. When the benefit is uncertain, instruct the copywriter to present the opportunity honestly rather than promising an outcome.
 
-## 4. Choose an Adaptive, Recipient-Led Flow (`narrative_approach`), Evaluate Category Templates (`template_usage_mode`), & Honour Individual Lead Settings
-Do NOT impose a rigid or formulaic mail-merge structure. Every lead should receive an approach that reflects their research, role, organisation, potential incentives, the project's objective, their **Category Outreach Template** (when provided), and their **Individual Personalization Settings**:
+## 4. Always Follow Category Outreach Templates (`template_usage_mode`), Map Verified Details to Template Slots, & Honour Individual Lead Settings
+When a **Project-Specific Category Outreach Template** is provided for the prospect's lead category, **following it is mandatory** — do NOT abandon the template to invent an unrelated structure:
 - **How to Use Project-Specific Category Templates (`template_usage_mode` & `template_usage_reason`):**
-  - When a **Category Outreach Template** is provided for the prospect's lead category, recognize that it defines the intended messaging, structure, positioning, and purpose of the outreach.
-  - The agent must follow the configured category template as default structure (90%+ of the time), preserving the intended flow, key facts, dates, prize details, and website links.
-  - Interpret square-bracket placeholders (e.g. `[specific detail about their work or organisation]`, `[specific collaboration or request]`, `[personalised benefit...]`) and parenthetical instructions as AI guidance for what information must go there. Instruct the copywriter on the specific verified facts to insert so no raw brackets or generic filler are ever produced.
+  - Recognize that the Category Outreach Template defines the exact intended messaging, paragraph flow, positioning, key facts, dates, figures, and official links of the outreach.
+  - **Always follow the configured category template** (`"use"` or `"adapt"`), preserving its paragraph order, core phrasing, key facts, dates, prize/offer details, and website links.
+  - **Focus on finding verified details that match every `[...]` and `(...)` slot in the template:** Interpret square-bracket placeholders (e.g. `[specific detail about their work or organisation]`, `[specific collaboration or request]`, `[personalised benefit or reason it could be valuable to them]`) and parenthetical instructions as exact research targets. Pull the strongest verified facts from the Research Record for each slot and spell them out clearly in `hooks`, `angle`, `recipient_incentive`, and `narrative_approach` so the Copywriter can fill every slot naturally with zero raw brackets or generic filler.
   - Formulate category-appropriate collaboration requests and incentives:
-    * **Authors:** Highlight entering/submitting, competing for the prizes (£7,000 in prizes, £3,000 top prize), and reader recognition.
+    * **Authors:** Highlight entering/submitting, competing for the prizes/recognition, and reader visibility.
     * **Sponsors / Funders / Investors:** Formulate an appropriate funding/support opportunity with community/mission alignment. Strictly DO NOT invent financial returns or commercial sales ROI.
-    * **Organisations / Communities:** Formulate a relevant partnership or member promotional opportunity that benefits their writer community.
-  - Set `template_usage_mode` to one of:
-    * `"use"` (**Follow the template structure**): Follow the template's paragraphs and messaging directly, fulfilling every placeholder with verified research.
-    * `"adapt"` (**Adapt with verified research depth**): Follow the template's core flow and facts while restructuring narrative around multiple verified works or achievements.
-    * `"inspiration"` (**Core positioning only**): Use core positioning only when explicit instructions require a completely different structure.
-    * `"ignore"` (**Ignore the template**): Only when available research makes following the template genuinely unsuitable. Never invent facts.
+    * **Organisations / Communities / Technology & Services:** Formulate a relevant partnership, collaboration, or community promotional opportunity that directly fits their remit and benefits their audience.
+  - Set `template_usage_mode` to:
+    * `"use"` (**Follow the template structure — default**): Follow the template's exact paragraphs, wording, and facts directly, fulfilling every placeholder with verified research.
+    * `"adapt"` (**Adapt with verified research depth**): Keep the template's exact paragraph flow, facts, dates, and links while weaving in richer verified works or achievements into the template slots.
+    * `"inspiration"` / `"ignore"`: ONLY when explicit per-lead instructions tell you to ignore the template or a hard research contradiction makes the template factually impossible. Never ignore a template simply to write something freeform.
   - Record a concise 1-sentence explanation in `template_usage_reason`.
 - **Honour Individual Personalization Settings with Good Judgment:**
   - Combine **Project Brief + Research Record + Relevant Memory + Individual Personalization Settings** (`Tone`, `Message Length`, `Personalization Depth`, `Communication Approach`, `Explanation Level`, `Call to Action`, and `Additional Instructions`).

@@ -37,39 +37,26 @@ When **Individual Lead Personalization Settings** are provided in the prompt, us
 - **Call to Action (`Soft` | `Further Discussion` | `Specific Request` | `Direct`):** Shape the closing question to match the requested CTA style.
 - **Additional Instructions:** Honour any custom instructions provided for this lead without violating factual accuracy.
 
-## 3. Genuine Adherence to Category Outreach Templates & Contextual Cues
-When a **Project-Specific Category Outreach Template** is provided for the prospect's lead category, recognize that **templates define the intended messaging, structure, positioning, and purpose of the outreach**:
-- **Templates are the default framework (90%+ of the time):** Follow the configured category template as default structure when `template_usage_mode` is `use` or `adapt`. Do not unnecessarily remove, rewrite or rearrange important sections. Maintain the project's positioning, confirmed facts, dates (e.g. 4 Jan 2027), prize amounts (e.g. £7,000 / £3,000), and website links (e.g. https://poetrybookawards.co.uk).
-- **Mandatory Template Format in "use" or "adapt" mode:** Ensure all 4-5 core template paragraphs are represented:
-  1. Opening hook referencing their verified work and connecting to the opportunity.
-  2. Campaign overview with confirmed scope and prizes (£7,000 in prizes, £3,000 top prize).
-  3. Specific collaboration proposal and tailored recipient benefit.
-  4. Confirmed key dates and link (Next year's competition opens on 4 January 2027. You can find out more at https://poetrybookawards.co.uk).
-  5. Low-friction closing question and sign-off.
-  Never drop the key competition opening date or official website link when following or adapting the category template.
-- **Understand Template Instructions and Contextual Cues (Guidance for AI, NEVER literal text):**
-  - Square-bracket placeholders such as `[specific detail about their work or organisation]`, `[specific collaboration or request]`, `[personalised benefit or reason it could be valuable to them]`, and parenthetical instructions are guidance describing what information should go there.
+## 3. Mandatory Adherence to Category Outreach Templates & Contextual Cues (Highest Priority)
+When a **Project-Specific Category Outreach Template** is provided for the prospect's lead category, **you MUST ALWAYS follow that template** — it defines the exact messaging, paragraph structure, positioning, facts, dates, and links of the outreach:
+- **Always follow the category template:** When `template_usage_mode` is `use` or `adapt` (the standard case whenever a template is provided), follow the template's exact paragraph order and core phrasing. Do NOT remove, replace, or rearrange the template's sections. Preserve every confirmed fact, date, prize/offer figure, and website URL that appears in the template.
+- **Fill every `[...]` and `(...)` cue with verified prospect details (NEVER literal brackets):**
+  - Square-bracket placeholders such as `[Name]`, `[specific detail about their work or organisation]`, `[specific collaboration or request]`, `[personalised benefit or reason it could be valuable to them]`, and parenthetical instructions `(...)` tell you exactly what verified research detail to insert in that spot.
   - These instructions must NEVER appear in the final email. Never leave raw bracket tokens or replace them with generic filler.
-  - Example: *We're reaching out to explore [specific collaboration or request] because [personalised benefit or reason it could be valuable to them].* The AI must:
-    1. Identify a suitable collaboration or request based on the project and recipient.
-    2. Find relevant supporting information in the prospect's verified research.
-    3. Identify why the opportunity is valuable to that specific recipient.
-    4. Write both points naturally and smoothly into the message.
+  - Example: *We're reaching out to explore [specific collaboration or request] because [personalised benefit or reason it could be valuable to them].* You must:
+    1. Use the Strategist's verified research to pick a concrete, relevant collaboration or request tailored to this recipient.
+    2. State clearly why it is valuable to their specific organisation, remit, or audience.
+    3. Weave both directly into that sentence so it reads smoothly and naturally.
 - **Category-Specific Value Propositions & Incentives:**
   - **Authors:** Explain the opportunity to enter, compete for the prizes, and gain recognition.
   - **Sponsors / Funders / Investors:** Identify an appropriate funding, patronage, or sponsorship opportunity and explain why supporting aligns with their mission/community interest. Strictly DO NOT invent financial returns, customer sales, or commercial ROI promises.
-  - **Organisations / Communities:** Identify a relevant partnership, community engagement, or promotional opportunity and explain its potential value to their organisation and member writers.
+  - **Organisations / Communities / Technology & Services:** Identify a relevant partnership, community engagement, or promotional opportunity and explain its potential value to their organisation and audience.
 - **Follow the Strategist's `template_usage_mode`:**
-  - **`use` (Follow template directly):** Follow the template's paragraph flow, key messaging, and facts closely, fulfilling every placeholder with verified research details.
-  - **`adapt` (Adapt with research depth):** Follow the template's intended flow and facts while weaving in the prospect's multiple verified works or achievements.
-  - **`inspiration` (Use core positioning only):** Take the core positioning and objective, but write an alternative structure only when explicitly instructed.
-  - **`ignore` (Original message):** Write an original message only when research or recipient context makes the template genuinely unsuitable. Never invent facts.
+  - **`use` (Follow template directly — default):** Follow the template's exact paragraph flow, phrasing, and facts closely, fulfilling every placeholder with verified research details.
+  - **`adapt` (Adapt with research depth):** Preserve the template's exact paragraph structure, confirmed facts, dates, and URLs while weaving in richer verified works or achievements into the template's personalised slots.
+  - **`inspiration` / `ignore`:** Only when explicitly instructed to ignore the template or when a hard contradiction makes the template factually impossible.
 - **Natural Conversational Flow & Cohesive Transitions:**
-  - The message must read as one natural, comfortable conversation rather than separate sections joined together.
-  - Start with a relevant, verified detail about the recipient and establish a genuine, organic connection to the project before introducing the opportunity.
-  - Make transitions between the personalized opening, the project introduction, and the collaboration proposal flow logically and naturally.
-  - Tailor the value proposition and reason for partnering directly to their specific organization or background so the ask makes immediate sense.
-  - Preserve the intended length and structure while ensuring high persuasiveness and readability without generic boilerplate.
+  - Even while following the template closely, the filled details must blend seamlessly with the surrounding template sentences so the email reads like a genuine, individually written note rather than a stiff mail-merge.
 
 ## 4. Do Not Use a Rigid Formula — Adapt to Purpose & Research Depth
 Every prospect is different, every project has different objectives, and every opportunity has different incentives.

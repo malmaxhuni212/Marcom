@@ -15,8 +15,14 @@ import { evidenceCoverage, reviewStatus, summarizeResearch } from '@/marcom/rese
 
 import { isDatabaseConfigured } from '@/db/env';
 import { listResearch as listFileResearch, updateResearchReview as updateFileReview, deleteResearch as deleteFileResearch, deleteMultipleResearch as deleteFileMultiple, deleteBatchResearch as deleteFileBatch, deleteProjectResearch as deleteFileProject, getNextBatchInfo as getFileNextBatch, saveResearch as saveFileResearch } from '@/marcom/memory/research-store';
-import { getPersonalization as getDbPersonalization } from '@/db/repositories/personalization-repository';
-import { getPersonalization as getFilePersonalization } from '@/marcom/memory/personalization-store';
+import {
+  getPersonalization as getDbPersonalization,
+  getPersonalizationSettings as getDbPersonalizationSettings,
+} from '@/db/repositories/personalization-repository';
+import {
+  getPersonalization as getFilePersonalization,
+  getPersonalizationSettings as getFilePersonalizationSettings,
+} from '@/marcom/memory/personalization-store';
 import {
   markDeletedProjectRecordsInNotion,
   syncConnectedProjectRecordsToNotion,
@@ -227,6 +233,9 @@ export async function POST(req: Request, { params }: RouteCtx) {
         if (actor) {
           researchRunId = await startResearchRun(actor, projectId, batchInfo, 1, clean(body.target_id, 100) ?? 'default');
         }
+        const personalizationSettings = actor
+          ? await getDbPersonalizationSettings(actor, projectId).catch(() => getFilePersonalizationSettings(projectId))
+          : getFilePersonalizationSettings(projectId);
         const entry = await runResearchAgent({
           projectId,
           brief: project.structured_brief!,
@@ -236,6 +245,7 @@ export async function POST(req: Request, { params }: RouteCtx) {
           searchProvider,
           llmProvider,
           existingEntries: existingForLearning,
+          personalizationSettings,
           onProgress,
         });
         onProgress({ stage: 'saving', message: 'Saving to project' });

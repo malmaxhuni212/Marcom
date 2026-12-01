@@ -276,7 +276,7 @@ async function safeGetSettings(
       };
       const mergedCategoryTemplates: Record<string, any> = {};
       for (const [k, v] of Object.entries(rawCombined)) {
-        if (v && typeof v === 'object' && v.body && !/i came across/i.test(v.body)) {
+        if (v && typeof v === 'object' && typeof v.body === 'string' && v.body.trim().length > 0) {
           mergedCategoryTemplates[k] = v;
         }
       }
@@ -311,7 +311,7 @@ async function safeGetSettings(
   }
   const cleanedFileCategoryTemplates: Record<string, any> = {};
   for (const [k, v] of Object.entries(fileSettings.category_templates ?? {})) {
-    if (v && typeof v === 'object' && v.body && !/i came across/i.test(v.body)) {
+    if (v && typeof v === 'object' && typeof v.body === 'string' && v.body.trim().length > 0) {
       cleanedFileCategoryTemplates[k] = v;
     }
   }

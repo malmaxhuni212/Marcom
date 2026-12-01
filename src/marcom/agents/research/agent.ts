@@ -25,6 +25,12 @@ import {
   type ResearchSourcePreferences,
 } from './source-preferences';
 import { buildResearchAgentLearningPromptBlock } from './search-learning';
+import {
+  buildContextualTemplateValues,
+  extractTemplateDirectives,
+  resolveCategoryTemplateForProspect,
+  type PersonalizationSettings,
+} from '../../schemas/personalization';
 
 export type ResearchStage = 'resolving' | 'researching' | 'validating' | 'saving' | 'complete';
 
@@ -42,6 +48,7 @@ export interface RunResearchInput {
   searchProvider: SearchProvider;
   llmProvider: LLMProvider;
   existingEntries?: ResearchEntry[];
+  personalizationSettings?: Partial<PersonalizationSettings> | null;
   onProgress?: (p: ResearchProgress) => void;
 }
 
@@ -57,6 +64,49 @@ export function pickTarget(brief: StructuredBrief, seed: ProspectSeed, targetId?
   return (kind && ordered.find((t) => t.entity_kind === kind)) || ordered[0];
 }
 
+/**
+ * Extracts the active Category Outreach Template's [...] and (...) cues so the Research Agent
+ * actively looks for verified prospect details that directly fill the outreach template.
+ */
+export function buildTemplateResearchFocusBlock(
+  brief: StructuredBrief,
+  target: Target,
+  personalizationSettings?: Partial<PersonalizationSettings> | null,
+): string | null {
+  const resolved = resolveCategoryTemplateForProspect(
+    {
+      brief_target_id: target.id,
+      target_type: target.target_type,
+      identity: { entity_kind: target.entity_kind },
+    },
+    brief,
+    personalizationSettings ?? undefined,
+  );
+  if (!resolved?.template?.body) return null;
+
+  const contextualValues = buildContextualTemplateValues(
+    {
+      target_type: target.target_type,
+      identity: { entity_kind: target.entity_kind },
+    },
+    brief,
+    personalizationSettings ?? undefined,
+    resolved.template,
+  );
+  const directives = extractTemplateDirectives(resolved.template.body, contextualValues);
+  const meaningfulDirectives = directives.filter(
+    (d) => !/^\[(?:name|first\s*name|recipient\s*name)\]$/i.test(d.rawToken.trim()),
+  );
+  if (meaningfulDirectives.length === 0) return null;
+
+  return [
+    `OUTREACH TEMPLATE DETAILS TO FIND (Category: ${resolved.template.target_type}):`,
+    `Our outreach draft for this prospect will follow a fixed category template. Prioritise extracting verified facts, quotes, projects, services, programmes, and contact details from the supplied evidence that directly help fill these template slots:`,
+    ...meaningfulDirectives.map((d) => `- ${d.rawToken}: ${d.explanation}`),
+    `Record these concrete details in work_and_projects, achievements, background, industry_activity, summary, and evidence quotes (strictly from supplied sources; never invent facts).`,
+  ].join('\n');
+}
+
 function buildUserPrompt(
   brief: StructuredBrief,
   plan: ReturnType<typeof planResearch>,
@@ -66,6 +116,7 @@ function buildUserPrompt(
   contactRoles: string[] | null,
   sourcePrefs: ResearchSourcePreferences,
   learningNote: string | null = null,
+  templateFocusNote: string | null = null,
 ): string {
   const t = plan.target;
   const researchFields = brief.database.fields.filter((f) => f.expected_source === 'research').map((f) => f.name);
@@ -95,6 +146,7 @@ function buildUserPrompt(
     plan.verification_requirements.length ? `VERIFICATION RULES:\n${list(plan.verification_requirements, 4)}` : '',
     plan.human_rules.length ? `HUMAN RULES (override everything):\n${list(plan.human_rules, 4)}` : '',
     learningNote ?? '',
+    templateFocusNote ?? '',
     contactRoles?.length
       ? `KEY CONTACTS: This prospect is an organisation. Generic inboxes are often missing, so also list up to 6 named people from the evidence who work at THIS organisation and would plausibly handle this campaign's request. Most relevant roles: ${contactRoles.join('; ')}. For each, copy their role, email, phone and personal LinkedIn URL exactly as shown in a supplied source (null when absent) and explain the relevance in one short sentence. Only include people the source clearly ties to this organisation.`
       : '',
@@ -410,6 +462,11 @@ export async function runResearchAgent(input: RunResearchInput): Promise<Researc
     input.existingEntries,
     plan.target.target_type,
   );
+  const templateFocusNote = buildTemplateResearchFocusBlock(
+    brief,
+    plan.target,
+    input.personalizationSettings,
+  );
   const user = buildUserPrompt(
     brief,
     plan,
@@ -419,6 +476,7 @@ export async function runResearchAgent(input: RunResearchInput): Promise<Researc
     contactRoles,
     sourcePrefs,
     learningNote,
+    templateFocusNote,
   );
 
   // ---------- 3. Normalise + QA ----------

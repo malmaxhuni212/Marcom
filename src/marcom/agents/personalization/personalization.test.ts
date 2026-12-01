@@ -1973,7 +1973,7 @@ test('Scenario 16: Post-personalization feedback is saved for future references 
   // 2. Reviewer gives feedback on Ellen's draft and clicks "Save & rewrite":
   //    "Replace 'greater visibility' with 'international reader discovery' and don't mention 'small, truly independent presses'"
   const feedbackItem = createFeedbackItem({
-    text: 'Replace "poetry book competition" with "international reader discovery" and don\'t mention "small, truly independent presses"',
+    text: 'Replace "greater visibility" with "international reader discovery" and don\'t mention "small, truly independent presses"',
     scope: 'project',
     record: leadEllen.record,
   });
@@ -1997,7 +1997,7 @@ test('Scenario 16: Post-personalization feedback is saved for future references 
   );
   assert.ok(
     rewrittenEllenDraft.copy!.email_body.includes('international reader discovery') &&
-      !rewrittenEllenDraft.copy!.email_body.includes('poetry book competition'),
+      !rewrittenEllenDraft.copy!.email_body.includes('greater visibility'),
     'Rewritten draft applies the requested phrase replacement from feedback',
   );
 
@@ -2306,4 +2306,122 @@ test('Scenario 17: Genuine category template adherence: fulfills contextual inst
   assert.equal(orgQa.status, 'passed', 'Org draft must pass QA validation');
 
   deleteProjectPersonalizations(mayaProjectId);
+});
+
+test('category templates starting with "I came across" are preserved, enforced across strategist/writer/QA, and fed into research', async () => {
+  const { buildTemplateResearchFocusBlock } = await import('../research/agent');
+  const brief = makeBrief();
+  brief.project.name = 'Maya Poetry Book Awards 2027';
+  brief.targets = [
+    {
+      id: 't-pub-tech',
+      target_type: 'Publishing Technology & Author Services',
+      entity_kind: 'organisation',
+      priority: 'primary',
+      description: 'Companies offering publishing tools and services to independent authors.',
+      geography: ['UK'],
+      qualification_criteria: [
+        { text: 'Serves indie authors', origin: 'explicit', needs_operational_definition: false },
+      ],
+      exclusion_criteria: [],
+    },
+  ];
+
+  const savedSettings: PersonalizationSettings = {
+    ...makeSettings(),
+    category_templates: {
+      't-pub-tech': {
+        target_id: 't-pub-tech',
+        target_type: 'Publishing Technology & Author Services',
+        subject_line: 'Partnership & Sponsorship: Maya Poetry Book Awards 2027',
+        body: [
+          'Hi [Name],',
+          '',
+          'I came across [specific detail about their work or organisation] and thought there could be an interesting connection with the Maya Poetry Book Awards 2027.',
+          '',
+          'Maya is an international poetry book competition for indie writers, self-published poets and books from small, truly independent presses. With £7,000 in prizes, including a £3,000 top prize, it offers authors an opportunity for recognition and greater visibility.',
+          '',
+          "We're reaching out to explore [specific collaboration or request] because [personalised benefit or reason it could be valuable to them].",
+          '',
+          "Next year's competition opens on 4 January 2027. You can find out more at https://poetrybookawards.co.uk.",
+          '',
+          "Would you be open to exploring this further? We'd be happy to share more details.",
+        ].join('\n'),
+        is_custom: true,
+        updated_at: new Date().toISOString(),
+      },
+    },
+  };
+
+  const entry = makeResearchEntry({
+    record_id: 'rec-pub-tech-1',
+    brief_target_id: 't-pub-tech',
+    target_type: 'Publishing Technology & Author Services',
+    identity: { name: 'BookCraft Studio', entity_kind: 'organisation', identity_verified: true },
+    organisation: 'BookCraft Studio',
+    work_and_projects: ['Indie author formatting and distribution platform for small presses'],
+    summary: 'BookCraft Studio provides book formatting and distribution services for indie authors.',
+  });
+
+  // 1. Template resolution must NOT discard templates containing "I came across"
+  const resolved = resolveCategoryTemplateForProspect(entry.record, brief, savedSettings);
+  assert.ok(resolved, 'Category template starting with "I came across" must be resolved');
+  assert.equal(resolved!.isCustom, true);
+  assert.ok(resolved!.template.body.includes('I came across [specific detail about their work or organisation]'));
+
+  // 2. Research Agent template focus block must tell research models which template details to find
+  const researchFocus = buildTemplateResearchFocusBlock(brief, brief.targets[0], savedSettings);
+  assert.ok(researchFocus, 'Research focus block must be generated from category template');
+  assert.ok(researchFocus!.includes('[specific detail about their work or organisation]'));
+  assert.ok(researchFocus!.includes('[specific collaboration or request]'));
+  assert.ok(researchFocus!.includes('[personalised benefit or reason it could be valuable to them]'));
+
+  // 3. Strategist and Writer prompts must enforce the template and list every detail slot
+  const strategistPrompt = buildStrategistUserPrompt(brief, entry, savedSettings, '');
+  assert.ok(strategistPrompt.includes('ALWAYS FOLLOW THIS CATEGORY TEMPLATE'));
+  assert.ok(strategistPrompt.includes('TEMPLATE DETAIL SLOTS TO FILL'));
+  assert.ok(strategistPrompt.includes('https://poetrybookawards.co.uk'));
+
+  // 4. normalizeStrategyDossier must prevent LLM from silently downgrading an applicable template to "ignore" or "inspiration"
+  const baseDraft = buildAdaptivePersonalizationEntry({
+    projectId: 'proj-tpl-enforce',
+    researchEntry: entry,
+    brief,
+    settings: savedSettings,
+  });
+  const normalized = normalizeStrategyDossier(
+    {
+      ...baseDraft.strategy!,
+      template_usage_mode: 'ignore',
+      template_usage_reason: 'Model tried to write freeform instead of template',
+    },
+    entry.record,
+    brief,
+    undefined,
+    savedSettings,
+  );
+  assert.ok(
+    normalized.template_usage_mode === 'use' || normalized.template_usage_mode === 'adapt',
+    'Strategist normalization must keep template_usage_mode in use/adapt when a category template is applicable',
+  );
+
+  // 5. Writer prompt must instruct Copywriter to always follow the category template
+  const writerPrompt = buildWriterUserPrompt(normalized, entry, savedSettings, 'BookCraft Studio', brief);
+  assert.ok(writerPrompt.includes('ALWAYS Follow the Category Outreach Template'));
+  assert.ok(writerPrompt.includes('https://poetrybookawards.co.uk'));
+
+  // 6. QA must flag when the official template URL is omitted
+  const qaMissingUrl = validatePersonalizationCopy(
+    normalized,
+    {
+      ...baseDraft.copy!,
+      email_body: baseDraft.copy!.email_body.replace(/https?:\/\/poetrybookawards\.co\.uk/gi, ''),
+    },
+    entry.record,
+    { brief, settings: savedSettings },
+  );
+  assert.ok(
+    qaMissingUrl.issues.some((i) => i.code === 'template_fact_omitted_url'),
+    'QA must flag when the template official URL is dropped from the email draft',
+  );
 });

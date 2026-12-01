@@ -10,6 +10,7 @@ import {
   listResearch,
   saveResearch,
 } from '@/db/repositories/research-repository';
+import { getPersonalizationSettings as getDbPersonalizationSettings } from '@/db/repositories/personalization-repository';
 import {
   claimResearchJob,
   failOrRetryResearchJob,
@@ -244,6 +245,10 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
         continue;
       }
 
+      const personalizationSettings = await getDbPersonalizationSettings(claimed.actor, claimed.campaignId).catch(
+        () => null,
+      );
+
       try {
         const entry = await runResearchAgent({
           projectId: claimed.campaignId,
@@ -254,6 +259,7 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
           searchProvider,
           llmProvider,
           existingEntries: currentEntries,
+          personalizationSettings,
           onProgress: ({ message }) => {
             const formatted = completed > 0
               ? `[${completed}/${claimed.payload.requestedCount} saved] ${message}`

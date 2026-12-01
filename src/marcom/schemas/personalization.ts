@@ -903,7 +903,7 @@ export function getProjectCategoryTemplates(
     const byRawType = savedMap[target.target_type];
     const saved = byId ?? byNormType ?? byRawType;
 
-    if (saved && saved.body.trim().length > 0 && !/i came across/i.test(saved.body)) {
+    if (saved && saved.body.trim().length > 0) {
       return {
         ...saved,
         target_id: target.id,
@@ -971,7 +971,7 @@ export function resolveCategoryTemplateForProspect(
 
   for (const key of candidateKeys) {
     const saved = savedMap[key];
-    if (saved && saved.body.trim().length > 0 && !/i came across/i.test(saved.body)) {
+    if (saved && saved.body.trim().length > 0) {
       return {
         template: {
           ...saved,
@@ -989,7 +989,7 @@ export function resolveCategoryTemplateForProspect(
   if (normRecType) {
     const recTokens = normRecType.split('-').filter((w) => w.length >= 3);
     for (const saved of Object.values(savedMap)) {
-      if (!saved?.body?.trim() || /i came across/i.test(saved.body)) continue;
+      if (!saved?.body?.trim()) continue;
       const savedNorm = normalizeCategoryKey(saved.target_type);
       const isMatch =
         savedNorm === normRecType ||
@@ -1012,7 +1012,7 @@ export function resolveCategoryTemplateForProspect(
   // 3. If no custom saved template exists, build the default template for the matched target category
   if (matchedTarget && brief) {
     const defaultTpl = buildDefaultCategoryTemplate(brief, matchedTarget, settings);
-    if (defaultTpl && !/i came across/i.test(defaultTpl.body)) {
+    if (defaultTpl && defaultTpl.body.trim().length > 0) {
       return {
         template: defaultTpl,
         target: matchedTarget,

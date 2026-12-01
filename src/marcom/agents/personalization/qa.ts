@@ -635,7 +635,7 @@ export function validatePersonalizationCopy(
     }
   }
 
-  // 13C. Category Template Structure & Key Fact Preservation
+  // 13C. Category Template Structure & Key Fact Preservation (dynamic for any project template)
   if (
     (strategy.template_usage_mode === 'use' || strategy.template_usage_mode === 'adapt') &&
     resolvedTemplatesList.length > 0
@@ -644,21 +644,65 @@ export function validatePersonalizationCopy(
       (t) => t?.target_type?.toLowerCase() === record.target_type?.toLowerCase(),
     );
     if (matchingTemplate?.body) {
-      const tplBodyLower = matchingTemplate.body.toLowerCase();
-      // Check for core facts present in the template that should not be dropped
-      const anchorChecks: { text: string; code: string; label: string }[] = [
-        { text: '£7,000', code: 'template_fact_omitted_prize', label: 'prize fund (£7,000)' },
-        { text: '4 january 2027', code: 'template_fact_omitted_date', label: 'opening date (4 January 2027)' },
-        { text: 'poetrybookawards.co.uk', code: 'template_fact_omitted_url', label: 'website URL (poetrybookawards.co.uk)' },
-      ];
-      for (const anchor of anchorChecks) {
-        if (tplBodyLower.includes(anchor.text) && !allCopyText.toLowerCase().includes(anchor.text)) {
+      const tplBody = matchingTemplate.body;
+      const tplBodyLower = tplBody.toLowerCase();
+      const emailLower = copy.email_body.toLowerCase();
+
+      // 1. Dynamically check any real URLs present in the template (e.g. https://poetrybookawards.co.uk)
+      const templateUrls = Array.from(
+        new Set(
+          (tplBody.match(/https?:\/\/[^\s)>,;]+/gi) ?? [])
+            .map((u) => u.replace(/[.,;:!?]+$/, '').replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase())
+            .filter((u) => u.includes('.') && !/(?:^|\.)example\.(?:org|com|net)(?:\/|$)/i.test(u)),
+        ),
+      );
+      for (const domainPath of templateUrls) {
+        if (!emailLower.includes(domainPath)) {
           issues.push({
             severity: 'warning',
-            code: anchor.code,
+            code: 'template_fact_omitted_url',
             field: 'email',
-            message: `Key template fact "${anchor.label}" is missing from the outreach draft while following the category template in ${strategy.template_usage_mode} mode.`,
+            message: `Official link "${domainPath}" from the category template is missing from the email draft. Always keep the template's official link.`,
           });
+        }
+      }
+
+      // 2. Dynamically check any currency/prize amounts present in the template (e.g. £7,000, £3,000, $10,000)
+      const templateAmounts = Array.from(
+        new Set((tplBody.match(/[£$€]\s?\d[\d,]*(?:\.\d+)?/g) ?? []).map((a) => a.replace(/\s+/g, '').toLowerCase())),
+      );
+      const emailNormalizedAmounts = emailLower.replace(/\s+/g, '');
+      for (const amt of templateAmounts) {
+        if (!emailNormalizedAmounts.includes(amt)) {
+          issues.push({
+            severity: 'warning',
+            code: 'template_fact_omitted_prize',
+            field: 'email',
+            message: `Key figure "${amt}" from the category template is missing from the email draft while following the template in ${strategy.template_usage_mode} mode.`,
+          });
+        }
+      }
+
+      // 3. Dynamically check explicit calendar dates in saved custom templates (or Maya's confirmed opening date)
+      if (matchingTemplate.is_custom || tplBodyLower.includes('4 january 2027')) {
+        const templateDates = Array.from(
+          new Set(
+            (
+              tplBodyLower.match(
+                /\b\d{1,2}\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}\b/gi,
+              ) ?? []
+            ).map((d) => d.trim().toLowerCase()),
+          ),
+        );
+        for (const dt of templateDates) {
+          if (!emailLower.includes(dt)) {
+            issues.push({
+              severity: 'warning',
+              code: 'template_fact_omitted_date',
+              field: 'email',
+              message: `Key date "${dt}" from the category template is missing from the email draft while following the template in ${strategy.template_usage_mode} mode.`,
+            });
+          }
         }
       }
     }

@@ -138,35 +138,39 @@ export function formatCategoryTemplatePromptBlock(
     template,
   );
 
+  const templateParagraphs = template.body
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
   const directivesSection =
     directives.length > 0
       ? [
-          `\n=== CONTEXTUAL CUES INSIDE THE TEMPLATE (Understand the Intent in Context — Never Leave Raw Brackets/Parentheses) ===`,
-          `The template contains bracketed [...] or parenthetical (...) guidance cues. Understand what each cue is asking for in the context of ${prospectName} and resolve it naturally:`,
+          `\n=== TEMPLATE DETAIL SLOTS TO FILL (Focus on Finding Verified Research for Each Slot — Never Leave Raw Brackets/Parentheses) ===`,
+          `The template contains bracketed [...] or parenthetical (...) cues. Your #1 job is to match verified research about ${prospectName} to EVERY cue below and weave it seamlessly into the template:`,
           ...directives.map(
-            (d) =>
-              `- ${d.rawToken} -> Understand context (${d.kind.replace(/_/g, ' ')}): ${d.explanation}`,
+            (d, idx) =>
+              `${idx + 1}. ${d.rawToken} -> What to find & fill (${d.kind.replace(/_/g, ' ')}): ${d.explanation}`,
           ),
-          `\n=== TEMPLATE RESOLVED FOR ${prospectName.toUpperCase()} (Use This Structure & Wording for "use" / "adapt") ===\n${resolvedPreview}`,
+          `\n=== TEMPLATE PREVIEW RESOLVED FOR ${prospectName.toUpperCase()} (Preserve This Exact Flow & Structure) ===\n${resolvedPreview}`,
         ].join('\n')
       : '';
 
   return [
     `\n=== PROJECT-SPECIFIC CATEGORY OUTREACH TEMPLATE (Category: ${template.target_type}) ===`,
     `Template Source: ${isCustom ? 'Edited & Saved by Project Team' : 'Pre-Built from Project Brief'}`,
-    template.subject_line ? `Reference Category Subject: ${template.subject_line} (Context only: AI Copywriter must write 3 original, short, relevant, and attention-grabbing subject lines)` : '',
-    `Reference Message Template:\n${template.body}`,
+    `Template Usage Mode: ${modeInfo.label} (${decision.mode}) — ${decision.reason}`,
+    template.subject_line
+      ? `Reference Category Subject: ${template.subject_line} (Guides framing; AI Copywriter must write 3 short, relevant, attention-grabbing subject lines)`
+      : '',
+    `Reference Message Template (${templateParagraphs.length} paragraphs — FOLLOW THIS STRUCTURE):\n${template.body}`,
     directivesSection,
-    `\n=== HOW TO USE THIS CATEGORY TEMPLATE FOR ${prospectName.toUpperCase()} ===`,
-    `- MANDATORY FORMAT: Follow this category template's flow, messaging, and structure for ${template.target_type}.`,
-    `- All 4-5 core template paragraphs must be present:`,
-    `  1. Greeting & Opening: Warm opening connecting their verified work naturally to the project.`,
-    `  2. Project Overview: Clear explanation of the opportunity, including prize details (£7,000 in prizes, £3,000 top prize) and scope.`,
-    `  3. Tailored Collaboration Proposal: Concrete partnership or submission opportunity explaining why it benefits their writers/community.`,
-    `  4. Key Dates & Official Link: Include the confirmed opening date (4 January 2027) and website link (https://poetrybookawards.co.uk).`,
-    `  5. Low-Friction Call to Action & Sign-off: Simple, respectful closing question asking if they would be open to exploring further.`,
-    `- Fulfill every contextual cue using verified research. NEVER output raw brackets or placeholder text.`,
-    `- Natural Conversational Flow: Ensure smooth, organic transitions between paragraphs so the email reads as a cohesive, compelling personal note.`,
+    `\n=== MANDATORY TEMPLATE ADHERENCE RULES FOR ${prospectName.toUpperCase()} ===`,
+    `- ALWAYS FOLLOW THIS CATEGORY TEMPLATE: Preserve the template's exact paragraph order, core phrasing, positioning, confirmed facts, dates, figures, and official links from the Reference Message Template above.`,
+    `- FOCUS ON MATCHING TEMPLATE DETAILS: Fill EVERY [...] or (...) cue using specific, verified research about ${prospectName} (their actual work, organisation, programmes, or remit) so the message reads naturally and specifically for them.`,
+    `- NEVER drop confirmed facts, dates, prize/offer details, or website URLs that appear in the template.`,
+    `- NEVER leave raw brackets [...], parenthetical placeholders (...), or generic filler in the final draft.`,
+    `- Natural Conversational Flow: Ensure the filled details blend smoothly with the surrounding template sentences so it reads as a genuine, cohesive personal outreach note.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -228,6 +232,14 @@ export function normalizeStrategyDossier(
     rawStrategy.template_usage_reason.trim().length < 5 ||
     templateDecision.mode === 'ignore'
   ) {
+    strategy.template_usage_mode = templateDecision.mode;
+    strategy.template_usage_reason = templateDecision.reason;
+  } else if (
+    resolvedTemplate?.template &&
+    (templateDecision.mode === 'use' || templateDecision.mode === 'adapt') &&
+    (rawStrategy.template_usage_mode === 'ignore' || rawStrategy.template_usage_mode === 'inspiration')
+  ) {
+    // Always enforce the category template when one is configured and applicable
     strategy.template_usage_mode = templateDecision.mode;
     strategy.template_usage_reason = templateDecision.reason;
   } else {
@@ -485,12 +497,14 @@ export function buildStrategistUserPrompt(
     routesFormatted,
 
     `\n=== STRATEGIC & CONTACT AUDIT INSTRUCTIONS ===`,
-    `1. Understand the recipient before writing — do NOT impose a fixed message structure or universal template:`,
+    `1. Focus on Finding Verified Details to Fill the Category Outreach Template:`,
+    `   - Inspect every [...] or (...) cue in the Category Outreach Template below (such as [specific detail about their work or organisation], [specific collaboration or request], [personalised benefit or reason it could be valuable to them]).`,
+    `   - Pull the strongest verified facts from the Prospect Research Dossier that directly answer each template cue so the Copywriter can follow the template faithfully without generic filler.`,
     `   - What do they care about professionally based on verified evidence? ('recipient_priorities')`,
-    `   - Why are we contacting this recipient specifically? ('relevance_thesis' & 'angle' — connect verified facts to the opportunity, never decorative praise or biographical recaps)`,
-    `   - What is the credible value exchange for them? ('recipient_incentive' — why considering the request is worthwhile for them, without unsupported promises)`,
+    `   - Why are we contacting this recipient specifically? ('relevance_thesis' & 'angle' — connect verified facts to the template's opportunity)`,
+    `   - What is the credible value exchange for them? ('recipient_incentive' — directly answers the template's personalised benefit cue without unsupported promises)`,
     `   - What objections, uncertainties, or practical considerations might prevent them from responding? ('potential_objections')`,
-    `   - What natural opening style and flow fits this specific recipient, purpose (invitation, sponsorship, partnership, sales, recruitment, PR), and channel? ('narrative_approach')`,
+    `   - How should the Copywriter weave those verified details into the Category Outreach Template? ('narrative_approach' — always preserve the template's structure and facts when a template is provided)`,
     `   - What action does the project need them to take, and what is the proportionate next step? ('outreach_goal' & 'call_to_action')`,
     `2. Assess Personalization Confidence ('confidence': 'high' | 'medium' | 'low'):`,
     `   - If research is sparse or no strong personalised angle can be established, do NOT manufacture one. Set confidence to 'low', use an honest opportunity-led or role-relevant approach, and note the limitation in 'human_checks'.`,
@@ -589,7 +603,7 @@ export function buildWriterUserPrompt(
       ? `Practical Considerations / Objections to Address Naturally:\n${strategy.potential_objections.map((o) => `- ${o}`).join('\n')}`
       : '',
     strategy.narrative_approach
-      ? `Adaptive Narrative Approach (No rigid template): ${strategy.narrative_approach}`
+      ? `Narrative & Template Guidance: ${strategy.narrative_approach}`
       : '',
     `Desired Action / Outreach Goal: ${strategy.outreach_goal}`,
     `Tone Register: ${strategy.tone.register} (${strategy.tone.guidance})`,
@@ -641,11 +655,12 @@ export function buildWriterUserPrompt(
     }),
 
     `\n=== WRITING STYLE & CONVERSION REQUIREMENTS ===`,
-    `1. Greeting & Opening: Start with "${recommendedGreeting}". Match your opening sentence to the prospect's Communication Approach (${resolvedLeadSettings ? LEAD_APPROACH_LABELS[resolvedLeadSettings.communication_approach].label : 'warm and natural'}): if Relationship-first or Friendly, open with a warm human check-in and connection; if Direct or Opportunity-first, lead immediately with the relevant point or opportunity without filler.`,
-    `2. Explain the Project Clearly (Calibrated to Explanation Level: ${resolvedLeadSettings ? LEAD_EXPLANATION_LABELS[resolvedLeadSettings.explanation_level].label : 'Balanced'}): The recipient may not know ${brief?.project?.name || settings.organisation || 'our project'} yet. Introduce what the project offers and why it matters clearly, and prioritize what the recipient stands to gain (Recipient Incentive).`,
-    `3. Concise, Human Voice (Target Length: ${resolvedLeadSettings ? LEAD_LENGTH_LABELS[resolvedLeadSettings.message_length] : 'Short and concise'}): Use plain, everyday English that feels individually written. Avoid repetitive explanations, excessive compliments, and corporate jargon.`,
-    `4. NO EM-DASHES (—) OR ASTERISKS (*): Never use the "—" character or markdown asterisks (*title*) anywhere in the message text or subject lines. Use commas or periods instead.`,
-    `5. Clear Next Step (CTA Style: ${resolvedLeadSettings ? LEAD_CTA_LABELS[resolvedLeadSettings.call_to_action].label : 'Soft and low-pressure'}): Make the requested action clear and easy to reply to.`,
+    `1. ALWAYS Follow the Category Outreach Template (Highest Priority): When a Project-Specific Category Outreach Template is provided above, follow its exact paragraph structure, core wording, confirmed facts, dates, figures, and links. Fill every [...] or (...) cue with the verified prospect details from the Strategy Dossier so the draft reads naturally and specifically for ${prospectName}. Never leave raw brackets or drop key template details.`,
+    `2. Greeting & Opening: Start with "${recommendedGreeting}". Match your opening sentence to the template and Communication Approach (${resolvedLeadSettings ? LEAD_APPROACH_LABELS[resolvedLeadSettings.communication_approach].label : 'warm and natural'}), connecting a verified detail about their work or organisation directly to the project.`,
+    `3. Explain the Project Clearly (Calibrated to Explanation Level: ${resolvedLeadSettings ? LEAD_EXPLANATION_LABELS[resolvedLeadSettings.explanation_level].label : 'Balanced'}): Preserve the template's clear explanation of what ${brief?.project?.name || settings.organisation || 'our project'} offers and prioritize what the recipient stands to gain (Recipient Incentive).`,
+    `4. Concise, Human Voice (Target Length: ${resolvedLeadSettings ? LEAD_LENGTH_LABELS[resolvedLeadSettings.message_length] : 'Short and concise'}): Use plain, everyday English that feels individually written. Avoid repetitive explanations, excessive compliments, and corporate jargon.`,
+    `5. NO EM-DASHES (—) OR ASTERISKS (*): Never use the "—" character or markdown asterisks (*title*) anywhere in the message text or subject lines. Use commas or periods instead.`,
+    `6. Clear Next Step (CTA Style: ${resolvedLeadSettings ? LEAD_CTA_LABELS[resolvedLeadSettings.call_to_action].label : 'Soft and low-pressure'}): Preserve the template's low-friction closing question so replying is effortless.`,
     `\n=== SUBJECT LINE REQUIREMENTS (Always Written by AI Model) ===`,
     `Generate exactly 3 short, relevant, and attention-grabbing subject lines (under 50 characters each for mobile previews):\n- Direct: Punchy and clear, naming their specific work, brand, or project (e.g. "Bloomsbury USA / Maya", "Question regarding Bloomsbury USA").\n- Curiosity: An intriguing, natural question hooking their focus (e.g. "Quick question on Bloomsbury poetry").\n- Value: Specific incentive or mutual benefit (e.g. "£7,000 poetry prizes for your writers").\nStrictly avoid long generic boilerplate like "Collaboration with Maya Poetry Book Awards for...". Keep them short, punchy, and human. Output JSON only.`,
   ]
