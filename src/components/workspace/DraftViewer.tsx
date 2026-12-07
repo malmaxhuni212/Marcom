@@ -9,7 +9,6 @@ import type {
 } from '@/marcom/schemas/personalization';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import DraftFeedbackPanel from './DraftFeedbackPanel';
-import { useWorkspace } from './WorkspaceContext';
 import { useClipboard } from './prospect-parts';
 import { Icon, Spinner, btnPrimary, btnSecondary } from './ui';
 import {
@@ -116,7 +115,6 @@ export default function DraftViewer({
   onSettingsUpdated?: (settings: PersonalizationSettings) => void;
   initialChannel?: DraftChannel;
 }) {
-  const { selectedAiModel } = useWorkspace();
   const primaryCh = primaryChannel(draft, researchEntry);
   const [channel, setChannel] = useState<DraftChannel>(initialChannel ?? primaryCh);
   const [subjectIndex, setSubjectIndex] = useState(0);
@@ -208,7 +206,6 @@ export default function DraftViewer({
         body: JSON.stringify({
           recordId: draft.record_id,
           secondaryChannel: targetPlatform,
-          model: selectedAiModel,
         }),
       });
       const data = await response.json().catch(() => ({}));
@@ -239,7 +236,7 @@ export default function DraftViewer({
       const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ recordId: draft.record_id, force: true, model: selectedAiModel }),
+        body: JSON.stringify({ recordId: draft.record_id, force: true }),
       });
       const data = await response.json().catch(() => ({}));
       const updated =

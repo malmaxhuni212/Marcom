@@ -46,7 +46,7 @@ export default function OutreachView() {
 }
 
 function OutreachBody() {
-  const { bundle, activeProject, reload, updateDraft, setSettings, selectedAiModel } = useWorkspace();
+  const { bundle, activeProject, reload, updateDraft, setSettings } = useWorkspace();
   const [justPersonalised, setJustPersonalised] = useState(false);
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -142,8 +142,8 @@ function OutreachBody() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           recordIds.length === 1
-            ? { recordId: recordIds[0], force: true, model: selectedAiModel }
-            : { recordIds, model: selectedAiModel },
+            ? { recordId: recordIds[0], force: true }
+            : { recordIds },
         ),
       });
       const data = await response.json().catch(() => ({}));

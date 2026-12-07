@@ -5,12 +5,11 @@ import { useWorkspace } from './WorkspaceContext';
 import { Icon, card } from './ui';
 
 /**
- * Tier-aware AI Model selector displayed in Settings.
- * Users with `canUsePaidModels === false` see paid models disabled with a clear
- * "Paid model — requires admin approval" indicator and default to free models only.
+ * Read-only showcase of the AI models configured in MARCOM and the user's tier access.
+ * MARCOM automatically routes each stage (Discovery, Research, Personalization) on the server.
  */
 export default function AiModelSelectorPanel() {
-  const { canUsePaidModels, isAdmin, selectedAiModel, setSelectedAiModel } = useWorkspace();
+  const { canUsePaidModels, isAdmin } = useWorkspace();
 
   return (
     <section className={`${card} flex flex-col gap-4 p-6`}>
@@ -19,7 +18,7 @@ export default function AiModelSelectorPanel() {
           <h2 className="m-0 text-base font-semibold text-[#F1F2F4]">AI Model Access</h2>
           <p className="m-0 text-sm text-[#A7ADB8]">
             {canUsePaidModels
-              ? 'Your account is approved to use both paid and free AI models across Brief Analysis, Research, and Personalization.'
+              ? 'Your account is approved to use both paid and free AI models. MARCOM automatically routes each stage across Brief Analysis, Research, and Personalization.'
               : 'Your account currently uses free-tier AI models. Paid models require admin approval.'}
           </p>
         </div>
@@ -43,25 +42,13 @@ export default function AiModelSelectorPanel() {
         {MODEL_REGISTRY.map((model) => {
           const isPaid = model.tier === 'paid';
           const locked = isPaid && !canUsePaidModels;
-          const active = selectedAiModel === model.id;
           return (
-            <button
+            <div
               key={model.id}
-              type="button"
-              disabled={locked}
-              aria-pressed={active}
-              onClick={() => setSelectedAiModel(model.id)}
-              title={
+              className={`flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left ${
                 locked
-                  ? 'Paid model — requires admin approval'
-                  : `Use ${model.label}`
-              }
-              className={`flex flex-col items-start gap-1.5 rounded-xl border p-3.5 text-left transition ${
-                locked
-                  ? 'cursor-not-allowed border-[#22262E] bg-[#0D0F13] opacity-60'
-                  : active
-                    ? 'border-[#5ED3DF] bg-[#12313A]/50 shadow-[0_0_0_1px_rgba(94,211,223,0.4)]'
-                    : 'border-[#22262E] bg-[#0E1014] hover:border-[#3A3F4A]'
+                  ? 'border-[#22262E] bg-[#0D0F13] opacity-60'
+                  : 'border-[#22262E] bg-[#0E1014]'
               }`}
             >
               <div className="flex w-full items-center justify-between gap-2">
@@ -84,7 +71,7 @@ export default function AiModelSelectorPanel() {
                   <Icon name="lock" size={12} /> Paid model — requires admin approval
                 </span>
               )}
-            </button>
+            </div>
           );
         })}
       </div>
