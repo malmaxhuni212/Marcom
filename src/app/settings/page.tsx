@@ -6,6 +6,8 @@ import { useRouter } from 'next/navigation';
 import CampaignSettingsModal from '@/components/personalization/CampaignSettingsModal';
 import type { PersonalizationSettings } from '@/marcom/schemas/personalization';
 import AppShell, { PageFrame } from '@/components/workspace/AppShell';
+import AdminModelAccessPanel from '@/components/workspace/AdminModelAccessPanel';
+import AiModelSelectorPanel from '@/components/workspace/AiModelSelectorPanel';
 import TeamManagementPanel from '@/components/workspace/TeamManagementPanel';
 import { useWorkspace } from '@/components/workspace/WorkspaceContext';
 import { Icon, btnPrimary, btnSecondary, card, serif } from '@/components/workspace/ui';
@@ -68,6 +70,12 @@ function SettingsContent() {
 
       {/* Shared Workspace Team & Invitations (available even with 0 campaigns) */}
       <TeamManagementPanel />
+
+      {/* Admin-only User Paid Model Access Controls */}
+      <AdminModelAccessPanel />
+
+      {/* Tier-aware AI Model Selector */}
+      <AiModelSelectorPanel />
 
       {bundle ? (
         <>

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createServerMemoryStore, readCampaignMemory } from '@/marcom/memory/server-store';
 import { resolveResearchProviders } from '@/marcom/ai/provider-factory';
-import { resolveAiTierForActor } from '@/marcom/ai/tier';
+import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 import type { LLMProvider } from '@/marcom/llm/provider';
 import { pickTarget, runResearchAgent, type ResearchProgress } from '@/marcom/agents/research/agent';
 import { discoverProspectSeeds } from '@/marcom/agents/research/discovery';
@@ -175,14 +175,24 @@ export async function POST(req: Request, { params }: RouteCtx) {
     return NextResponse.json({ error: 'Project or structured brief not found' }, { status: 404 });
   }
 
+  const requestedModel = typeof body.model === 'string' ? body.model : undefined;
+  const requestedTier = body.aiTier === 'paid' || body.aiTier === 'free' ? body.aiTier : undefined;
+  const modelGate = await enforceRequestedModelAccess({
+    isGuest: access.isGuest,
+    actor: access.authenticatedActor ?? access.actor,
+    requestedModel,
+    requestedTier,
+  });
+  if (!modelGate.ok) {
+    return modelGate.response;
+  }
+
   let llmProvider: LLMProvider;
   let searchProvider: SearchProvider;
   try {
-    const aiTier = await resolveAiTierForActor({
-      isGuest: access.isGuest,
-      actor: access.authenticatedActor ?? access.actor,
+    const resolvedProviders = resolveResearchProviders(modelGate.effectiveTier, {
+      requestedModel: modelGate.requestedModel,
     });
-    const resolvedProviders = resolveResearchProviders(aiTier);
     llmProvider = resolvedProviders.llmProvider;
     searchProvider = resolvedProviders.searchProvider;
   } catch (error) {

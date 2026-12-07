@@ -18,7 +18,7 @@ import { safeResearchLog } from '@/marcom/research/safe-error';
 import { dispatchNetlifyResearchWorker } from '@/marcom/research/worker-dispatch';
 import { readSearchConfiguration } from '@/marcom/search/registry';
 import { resolveResearchProviders } from '@/marcom/ai/provider-factory';
-import { resolveAiTierForActor } from '@/marcom/ai/tier';
+import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 import { isDatabaseConfigured } from '@/db/env';
 import { JsonFileMemoryStore } from '@/marcom/memory/store';
 import {
@@ -80,10 +80,18 @@ export async function POST(request: Request, { params }: RouteContext) {
   const targetId = typeof body.target_id === 'string' ? body.target_id.trim() : '';
   const idempotencyKey = request.headers.get('Idempotency-Key')?.trim() ?? '';
 
-  const aiTier = await resolveAiTierForActor({
+  const requestedModel = typeof body.model === 'string' ? body.model : undefined;
+  const requestedTier = body.aiTier === 'paid' || body.aiTier === 'free' ? body.aiTier : undefined;
+  const modelGate = await enforceRequestedModelAccess({
     isGuest: access.isGuest,
     actor: access.authenticatedActor ?? access.actor,
+    requestedModel,
+    requestedTier,
   });
+  if (!modelGate.ok) {
+    return modelGate.response;
+  }
+  const aiTier = modelGate.effectiveTier;
   const hasPaidPerplexity =
     aiTier === 'paid' && Boolean(process.env.PERPLEXITY_API_KEY?.trim());
 

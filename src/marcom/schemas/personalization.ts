@@ -588,6 +588,109 @@ export const OutreachCopySchema = z.strictObject({
 export type SubjectLine = z.infer<typeof SubjectLineSchema>;
 export type OutreachCopy = z.infer<typeof OutreachCopySchema>;
 
+export const OutreachPlatformChannelSchema = z.enum([
+  'email',
+  'linkedin',
+  'instagram',
+  'x',
+  'facebook',
+  'whatsapp',
+  'contact_form',
+  'website_form',
+  'other',
+]);
+export type OutreachPlatformChannel = z.infer<typeof OutreachPlatformChannelSchema>;
+
+export const ChannelDraftSchema = z.strictObject({
+  channel: OutreachPlatformChannelSchema,
+  is_primary: z.boolean().default(true),
+  subject_lines: z.array(SubjectLineSchema).max(3).optional(),
+  body: nonEmpty,
+  follow_up_body: z.string().trim().optional(),
+  alternative_opening: z.string().trim().nullable().optional(),
+  hook_usage: z.string().trim().optional(),
+  generated_at: z.string(),
+  edited_by_human: z.boolean().optional(),
+});
+export type ChannelDraft = z.infer<typeof ChannelDraftSchema>;
+
+/**
+ * Deterministically selects the single primary contact channel for a lead:
+ * 1. Always defaults to 'email' whenever any usable email address is available.
+ * 2. Otherwise selects the single best available contact channel (contact_form, linkedin,
+ *    discovered social platform, website_form, whatsapp).
+ */
+export function selectPrimaryOutreachChannel(
+  record: {
+    public_contact?: Array<{ kind: string; value: string }>;
+    key_contacts?: Array<{ email?: string | null; linkedin_url?: string | null; phone?: string | null }>;
+    social_profiles?: Array<{ platform: string; profile_url: string }>;
+    websites?: Array<{ url: string }>;
+  },
+  strategy?: StrategyDossier | null,
+): OutreachPlatformChannel {
+  const isUsableEmail = (value: string | null | undefined): boolean =>
+    Boolean(
+      value &&
+        value.includes('@') &&
+        !/^(?:abuse|privacy|whois|noreply|no-reply|postmaster|hostmaster)@/i.test(value.trim()),
+    );
+
+  // 1. Default to Email whenever a usable email address exists
+  const hasAuditedEmail =
+    strategy?.contact_audit?.email_status !== 'fake_or_scraping_artifact' &&
+    (isUsableEmail(strategy?.contact_audit?.best_contact_target) ||
+      isUsableEmail(strategy?.contact_audit?.backup_route));
+  const hasPublicEmail = (record.public_contact ?? []).some(
+    (c) => c.kind === 'email' && isUsableEmail(c.value),
+  );
+  const hasKeyContactEmail = (record.key_contacts ?? []).some((k) => isUsableEmail(k.email));
+
+  if (hasAuditedEmail || hasPublicEmail || hasKeyContactEmail) {
+    return 'email';
+  }
+
+  // 2. No email available -> select the single best available channel
+  const hasContactForm = (record.public_contact ?? []).some(
+    (c) => c.kind === 'contact_form' && Boolean(c.value?.trim()),
+  );
+  const hasLinkedin =
+    (record.social_profiles ?? []).some(
+      (s) => s.platform.toLowerCase() === 'linkedin' && Boolean(s.profile_url?.trim()),
+    ) || (record.key_contacts ?? []).some((k) => Boolean(k.linkedin_url?.trim()));
+  const firstSocial = (record.social_profiles ?? []).find(
+    (s) => s.platform.toLowerCase() !== 'linkedin' && Boolean(s.profile_url?.trim()),
+  );
+  const hasWebsite = (record.websites ?? []).some((w) => Boolean(w.url?.trim()));
+  const hasPhone =
+    (record.public_contact ?? []).some((c) => c.kind === 'phone' && Boolean(c.value?.trim())) ||
+    (record.key_contacts ?? []).some((k) => Boolean(k.phone?.trim()));
+
+  const mapSocial = (platform: string): OutreachPlatformChannel => {
+    const p = platform.trim().toLowerCase();
+    if (p === 'linkedin') return 'linkedin';
+    if (p === 'instagram' || p === 'insta' || p === 'ig') return 'instagram';
+    if (p === 'x' || p === 'twitter') return 'x';
+    if (p === 'facebook' || p === 'fb') return 'facebook';
+    return 'other';
+  };
+
+  // Respect strategist recommendation if that non-email channel actually exists
+  const rec = (strategy?.contact_audit?.best_channel || strategy?.recommended_channel || '').toLowerCase();
+  if (rec === 'linkedin' && hasLinkedin) return 'linkedin';
+  if (rec === 'contact_form' && (hasContactForm || hasWebsite)) return hasContactForm ? 'contact_form' : 'website_form';
+  if (rec === 'instagram' && firstSocial && mapSocial(firstSocial.platform) === 'instagram') return 'instagram';
+  if (rec === 'phone' && hasPhone) return 'whatsapp';
+
+  if (hasContactForm) return 'contact_form';
+  if (hasLinkedin) return 'linkedin';
+  if (firstSocial) return mapSocial(firstSocial.platform);
+  if (hasWebsite) return 'website_form';
+  if (hasPhone) return 'whatsapp';
+
+  return 'email';
+}
+
 /* ------------------------------------------------------------------ */
 /* Deterministic QA                                                    */
 /* ------------------------------------------------------------------ */
@@ -633,7 +736,11 @@ export interface PersonalizationEntry {
 
   status: PersonalizationStatus;
   strategy: StrategyDossier | null;
-  /** Current copy (may include human edits). */
+  /** Primary contact channel drafted by default (Email when available, otherwise best available channel). */
+  primary_channel?: OutreachPlatformChannel;
+  /** Per-channel outreach drafts: 1 primary draft by default plus any on-demand secondary platform drafts. */
+  channel_drafts?: Partial<Record<OutreachPlatformChannel, ChannelDraft>>;
+  /** Current copy (may include human edits). Kept populated for backward compatibility. */
   copy: OutreachCopy | null;
   /** The copy exactly as the AI produced it, kept for learning from human edits. */
   ai_copy: OutreachCopy | null;

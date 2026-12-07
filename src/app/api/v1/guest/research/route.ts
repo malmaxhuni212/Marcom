@@ -21,6 +21,7 @@ import type { ProspectSeed, ResearchEntry } from '@/marcom/schemas/research-reco
 import { StructuredBriefSchema } from '@/marcom/schemas/structured-brief';
 import type { SearchProvider } from '@/marcom/search/provider';
 import { resolveSearchProvider } from '@/marcom/search/registry';
+import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -87,6 +88,17 @@ export async function POST(req: Request): Promise<Response> {
     return withGuestCookie(
       NextResponse.json({ error: 'Requested lead count must be at least 1.' }, { status: 400 }),
     );
+  }
+
+  const requestedModel = typeof body.model === 'string' ? body.model : undefined;
+  const requestedTier = body.aiTier === 'paid' || body.aiTier === 'free' ? body.aiTier : undefined;
+  const guestModelGate = await enforceRequestedModelAccess({
+    isGuest: true,
+    requestedModel,
+    requestedTier,
+  });
+  if (!guestModelGate.ok) {
+    return withGuestCookie(guestModelGate.response);
   }
 
   const requestedCount = seed.name ? 1 : Math.floor(rawCount);

@@ -13,9 +13,11 @@ import {
   researchRuns,
 } from '../schema';
 import {
+  ChannelDraftSchema,
   OutreachCopySchema,
   PersonalizationSettingsSchema,
   PersonalizationStatusSchema,
+  type ChannelDraft,
   type OutreachCopy,
   type PersonalizationEntry,
   type PersonalizationSettings,
@@ -155,12 +157,14 @@ export async function savePersonalization(
     let currentMessageDraftId: string | null = existing?.currentMessageDraftId ?? null;
     if (entry.copy) {
       const copy = OutreachCopySchema.parse(entry.copy);
+      const draftChannel = entry.primary_channel ?? 'multi_channel';
+      const primaryDraft = entry.primary_channel ? entry.channel_drafts?.[entry.primary_channel] : undefined;
       const [latest] = await transaction
         .select({ version: max(messageDrafts.version) })
         .from(messageDrafts)
         .where(and(
           eq(messageDrafts.campaignProspectId, campaignProspectId),
-          eq(messageDrafts.channel, 'multi_channel'),
+          eq(messageDrafts.channel, draftChannel),
         ));
       if (currentMessageDraftId) {
         await transaction
@@ -174,10 +178,11 @@ export async function savePersonalization(
           id: randomUUID(),
           campaignProspectId,
           version: Number(latest?.version ?? 0) + 1,
-          channel: 'multi_channel',
-          subject: copy.subject_lines[0]?.text ?? null,
-          content: copy.email_body,
-          alternativeOpening: copy.alternative_opening ?? null,
+          channel: draftChannel,
+          isPrimary: true,
+          subject: primaryDraft?.subject_lines?.[0]?.text ?? copy.subject_lines[0]?.text ?? null,
+          content: primaryDraft?.body ?? copy.email_body,
+          alternativeOpening: primaryDraft?.alternative_opening ?? copy.alternative_opening ?? null,
           copyPayload: asJsonObject(copy),
           status: messageStatus(entry.status),
           parentDraftId: currentMessageDraftId,
@@ -244,6 +249,91 @@ export async function savePersonalization(
       subjectId: profileId,
       safeDiff: { recordId: entry.record_id, status: entry.status },
     });
+    return entry;
+  });
+}
+
+/**
+ * Persists an on-demand secondary channel draft (`is_primary = false`) in `message_drafts`
+ * and merges it into `personalization_profiles.payload` without overwriting the primary draft.
+ */
+export async function saveSecondaryChannelDraft(
+  actor: ActorContext,
+  campaignId: string,
+  entry: PersonalizationEntry,
+  secondaryDraft: ChannelDraft,
+  database: MarcomDatabase = getDatabase(),
+): Promise<PersonalizationEntry> {
+  const parsedDraft = ChannelDraftSchema.parse(secondaryDraft);
+  return database.transaction(async (transaction) => {
+    const campaignProspectId = await resolveCampaignProspectId(
+      actor,
+      campaignId,
+      entry.record_id,
+      transaction,
+    );
+    const [existing] = await transaction
+      .select()
+      .from(personalizationProfiles)
+      .where(and(
+        eq(personalizationProfiles.workspaceId, actor.workspaceId),
+        eq(personalizationProfiles.campaignId, campaignId),
+        eq(personalizationProfiles.recordId, entry.record_id),
+      ))
+      .for('update')
+      .limit(1);
+
+    if (!existing) {
+      return savePersonalization(actor, campaignId, entry, database);
+    }
+
+    const [latest] = await transaction
+      .select({ version: max(messageDrafts.version) })
+      .from(messageDrafts)
+      .where(and(
+        eq(messageDrafts.campaignProspectId, campaignProspectId),
+        eq(messageDrafts.channel, parsedDraft.channel),
+      ));
+
+    const payloadCopy = entry.copy ? OutreachCopySchema.parse(entry.copy) : null;
+    await transaction.insert(messageDrafts).values({
+      id: randomUUID(),
+      campaignProspectId,
+      version: Number(latest?.version ?? 0) + 1,
+      channel: parsedDraft.channel,
+      isPrimary: Boolean(parsedDraft.is_primary),
+      subject: parsedDraft.subject_lines?.[0]?.text ?? null,
+      content: parsedDraft.body,
+      alternativeOpening: parsedDraft.alternative_opening ?? null,
+      copyPayload: asJsonObject(payloadCopy ?? parsedDraft),
+      status: messageStatus(entry.status),
+      parentDraftId: existing.currentMessageDraftId,
+      warnings: asJsonObject({ channel: parsedDraft.channel, isPrimary: parsedDraft.is_primary }),
+      contentHash: createHash('sha256').update(JSON.stringify(parsedDraft), 'utf8').digest('hex'),
+      createdByMembershipId: actor.membershipId,
+    });
+
+    const now = new Date();
+    await transaction
+      .update(personalizationProfiles)
+      .set({
+        payload: asJsonObject(entry),
+        updatedAt: now,
+      })
+      .where(eq(personalizationProfiles.id, existing.id));
+
+    await transaction.insert(auditEvents).values({
+      id: randomUUID(),
+      workspaceId: actor.workspaceId,
+      campaignId,
+      actorType: 'membership',
+      actorMembershipId: actor.membershipId,
+      action: 'personalization.secondary_channel_generated',
+      subjectType: 'personalization_profile',
+      subjectId: existing.id,
+      safeDiff: { recordId: entry.record_id, channel: parsedDraft.channel, isPrimary: false },
+    });
+
     return entry;
   });
 }

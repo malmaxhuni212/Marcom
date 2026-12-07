@@ -23,6 +23,7 @@ import { loadPersonalizationPrompts } from '../prompt-loader';
 import {
   buildContextualTemplateValues,
   type CategoryOutreachTemplate,
+  type ChannelDraft,
   decideTemplateUsageMode,
   defaultLeadPersonalizationSettings,
   extractTemplateDirectives,
@@ -35,12 +36,14 @@ import {
   type LeadPersonalizationSettings,
   type OutreachCopy,
   OutreachCopySchema,
+  type OutreachPlatformChannel,
   PERSONALIZATION_VERSION,
   type PersonalizationConfidence,
   type PersonalizationEntry,
   type PersonalizationSettings,
   resolveCategoryTemplateForProspect,
   resolveTemplateDirectivesInText,
+  selectPrimaryOutreachChannel,
   type StrategyDossier,
   StrategyDossierSchema,
   TEMPLATE_USAGE_MODE_LABELS,
@@ -999,6 +1002,11 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
   }
 
   const writerTime = Date.now() - tWriterStart;
+  const nowIso = new Date().toISOString();
+  const primaryChannel = selectPrimaryOutreachChannel(record, strategy);
+  const channelDrafts: Partial<Record<OutreachPlatformChannel, ChannelDraft>> | undefined = copy
+    ? { [primaryChannel]: buildPrimaryChannelDraft(primaryChannel, copy, nowIso) }
+    : undefined;
 
   const limitationSummary =
     strategy.confidence === 'low' && strategy.human_checks.length > 0
@@ -1015,6 +1023,8 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
     batch_number: entry.batch_number ?? null,
     status: qaResult?.status === 'failed' ? 'needs_more_research' : 'draft',
     strategy,
+    primary_channel: primaryChannel,
+    channel_drafts: channelDrafts,
     copy,
     ai_copy: copy ? JSON.parse(JSON.stringify(copy)) : null,
     edited_by_human: false,
@@ -1032,6 +1042,274 @@ export async function runPersonalizationAgent(options: RunPersonalizationOptions
     reviewer_note: limitationSummary,
     error: null,
   };
+}
+
+function isLongFormChannel(channel: OutreachPlatformChannel): boolean {
+  return channel === 'email' || channel === 'contact_form' || channel === 'website_form';
+}
+
+export function buildPrimaryChannelDraft(
+  primaryChannel: OutreachPlatformChannel,
+  copy: OutreachCopy,
+  generatedAt: string,
+): ChannelDraft {
+  const longForm = isLongFormChannel(primaryChannel);
+  return {
+    channel: primaryChannel,
+    is_primary: true,
+    ...(longForm ? { subject_lines: copy.subject_lines } : {}),
+    body: longForm ? copy.email_body : copy.linkedin_message,
+    ...(primaryChannel === 'email' ? { follow_up_body: copy.follow_up_body } : {}),
+    ...(longForm ? { alternative_opening: copy.alternative_opening } : {}),
+    hook_usage: copy.hook_usage,
+    generated_at: generatedAt,
+    edited_by_human: false,
+  };
+}
+
+export function buildChannelSpecificPromptGuidance(channel: OutreachPlatformChannel): string {
+  switch (channel) {
+    case 'linkedin':
+      return 'LinkedIn Connection Note / Direct Message: Write a warm, peer-to-peer message under 280 characters (2–3 short sentences max). NO email subject line, NO formal signature block, NO markdown asterisks, ending with a casual low-pressure question.';
+    case 'instagram':
+      return 'Instagram DM: Write a brief, friendly, authentic DM (160–260 characters, 2–3 short sentences). Conversational and human, NO email subject line, NO formal signature block, NO hashtags or marketing fluff, ending with an easy question.';
+    case 'x':
+      return 'X (Twitter) DM: Write a sharp, respectful, conversational DM under 260 characters (1–3 crisp sentences). NO email subject line, NO formal sign-off, NO hashtags, ending with an effortless reply prompt.';
+    case 'facebook':
+      return 'Facebook Page / Messenger Note: Write a warm, approachable 2–3 sentence message (180–280 characters). NO email subject line, NO stiff corporate sign-off, clear value and simple question.';
+    case 'whatsapp':
+      return 'WhatsApp / SMS Message: Write a brief, polite, respectful 2-sentence message (140–240 characters). Introduce who you are briefly, reference the verified connection, and ask a low-pressure question. NO email subject line.';
+    case 'contact_form':
+    case 'website_form':
+      return 'Website Contact Form Inquiry: Write a clear, concise inquiry suitable for a website contact form following the Category Outreach Template (1 short subject line under 55 chars + clean 3–4 paragraph body with key dates/link).';
+    case 'email':
+      return 'Cold Email: Follow the Category Outreach Template closely with 3 short subject lines (<50 chars), full personalized email body preserving confirmed facts/dates/links, and a brief low-pressure follow-up.';
+    default:
+      return 'Direct Platform Message: Write a concise, natural, human outreach message (180–280 characters, 2–3 short sentences) tailored to the prospect without an email subject line or stiff corporate sign-off.';
+  }
+}
+
+export interface GenerateSecondaryChannelOptions {
+  projectId: string;
+  brief: StructuredBrief;
+  entry: ResearchEntry;
+  existing: PersonalizationEntry;
+  settings: PersonalizationSettings;
+  targetChannel: OutreachPlatformChannel;
+  writerModel?: string;
+  writerProvider?: LLMProvider;
+}
+
+/**
+ * Generates an on-demand secondary outreach draft for a specific platform (e.g. LinkedIn,
+ * Instagram, X, Contact Form, WhatsApp, or Email) while reusing the prospect's verified
+ * research context and existing Strategy Dossier without overwriting the primary draft.
+ */
+export async function generateSecondaryChannelDraft(
+  options: GenerateSecondaryChannelOptions,
+): Promise<{ entry: PersonalizationEntry; draft: ChannelDraft }> {
+  const {
+    projectId,
+    brief,
+    entry,
+    existing,
+    settings,
+    targetChannel,
+    writerModel = 'openai/gpt-oss-20b',
+  } = options;
+
+  const record = entry.record;
+  const prospectName = record.identity.name || entry.seed.name || 'Prospect';
+  const strategy = existing.strategy;
+  const primaryChannel: OutreachPlatformChannel =
+    existing.primary_channel ?? selectPrimaryOutreachChannel(record, strategy);
+
+  const isOrg = record.identity.entity_kind === 'organisation';
+  const cleanFirstName =
+    prospectName
+      .replace(/^(?:dr|prof|mr|ms|mrs|miss)\.?\s+/i, '')
+      .replace(/\([^)]*\)/g, '')
+      .trim()
+      .split(/\s+/)[0] || prospectName;
+  const recommendedGreeting = isOrg ? `Hi ${prospectName} team,` : `Hi ${cleanFirstName},`;
+
+  const longForm = isLongFormChannel(targetChannel);
+  const channelGuidance = buildChannelSpecificPromptGuidance(targetChannel);
+  const prompts = loadPersonalizationPrompts();
+
+  const hooksText =
+    strategy?.hooks
+      ?.slice(0, 3)
+      .map((h) => `- [${h.id}] ${h.fact}${h.why_it_resonates ? ` (${h.why_it_resonates})` : ''}`)
+      .join('\n') ||
+    [...record.work_and_projects.slice(0, 2), ...record.achievements.slice(0, 1)]
+      .map((w) => `- ${w}`)
+      .join('\n') ||
+    `- ${record.role || record.target_type}${record.organisation ? ` at ${record.organisation}` : ''}`;
+
+  const templateBlock = longForm
+    ? formatCategoryTemplatePromptBlock(
+        resolveCategoryTemplateForProspect(record, brief, settings),
+        {
+          mode: 'use',
+          reason: `Following category outreach template for ${targetChannel} draft.`,
+        },
+        record,
+        brief,
+        settings,
+      )
+    : '';
+
+  const userPrompt = [
+    `=== SECONDARY PLATFORM OUTREACH REQUEST ===`,
+    `Target Platform: ${targetChannel.toUpperCase()}`,
+    `Platform Conventions: ${channelGuidance}`,
+    `Project: ${brief.project.name || settings.organisation || 'Outreach Project'}`,
+    `Project Objective: ${brief.project.primary_objective || brief.project.description}`,
+    settings.call_to_action_link ? `Official Link: ${settings.call_to_action_link}` : '',
+    settings.campaign_facts.length
+      ? `Confirmed Campaign Facts:\n${settings.campaign_facts.map((f) => `- ${f}`).join('\n')}`
+      : '',
+    `\n=== PROSPECT CONTEXT ===`,
+    `Name: ${prospectName} (${record.identity.entity_kind})`,
+    `Recommended Greeting: ${recommendedGreeting}`,
+    `Role: ${record.role || 'Unknown'}`,
+    `Organisation: ${record.organisation || 'Independent'}`,
+    strategy?.relevance_thesis ? `Why Them: ${strategy.relevance_thesis}` : '',
+    strategy?.recipient_incentive ? `Recipient Benefit: ${strategy.recipient_incentive}` : '',
+    `Verified Research Hooks:\n${hooksText}`,
+    strategy?.avoid?.length ? `Avoid:\n${strategy.avoid.map((a) => `- ${a}`).join('\n')}` : '',
+    templateBlock,
+    `\n=== REQUIRED JSON OUTPUT ===`,
+    `Rules: Plain text only (NO markdown asterisks, NO em-dashes —, NO unfilled brackets [...], NO invented facts).`,
+    longForm
+      ? `Return ONLY valid JSON: { "subject_lines": [{ "text": "short subject (<50 chars)", "style": "direct" }, { "text": "curiosity subject", "style": "curiosity" }, { "text": "value subject", "style": "value" }], "body": "full message body", "hook_usage": "one short sentence" }`
+      : `Return ONLY valid JSON: { "body": "concise platform-native message (no subject line)", "hook_usage": "one short sentence" }`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const writerProvider: LLMProvider =
+    options.writerProvider ?? new GroqProvider({ model: writerModel, pool: 'personalization' });
+
+  const now = new Date().toISOString();
+  let secondaryDraft: ChannelDraft;
+
+  try {
+    const raw = await (writerProvider as GroqProvider).complete(
+      {
+        system: `${prompts.globalRules}\n\nYou write concise, natural, human outreach messages tailored specifically to the requested social/messaging platform. Never invent facts, never use em-dashes or markdown asterisks, and return valid JSON only.`,
+        user: userPrompt,
+        maxTokens: longForm ? 1600 : 600,
+      },
+      { temperature: 0.25, reasoningEffort: 'low' },
+    );
+
+    const parsed = extractJson(raw) as {
+      body?: string;
+      message?: string;
+      subject_lines?: Array<{ text: string; style?: string }>;
+      hook_usage?: string;
+    };
+    const rawBody = (parsed.body || parsed.message || '').trim();
+    if (!rawBody || rawBody.length < 12) {
+      throw new Error('Model returned an empty secondary draft.');
+    }
+
+    const cleanedBody = rawBody
+      .replace(/[—–]/g, ', ')
+      .replace(/\*+([^*]+)\*+/g, '$1')
+      .trim();
+
+    const parsedSubjects =
+      longForm && Array.isArray(parsed.subject_lines) && parsed.subject_lines.length > 0
+        ? parsed.subject_lines
+            .filter((s) => s && typeof s.text === 'string' && s.text.trim().length > 0)
+            .slice(0, 3)
+            .map((s) => ({
+              text: s.text.trim().replace(/[—–]/g, ' - '),
+              style:
+                s.style?.toLowerCase().includes('curio')
+                  ? ('curiosity' as const)
+                  : s.style?.toLowerCase().includes('val')
+                    ? ('value' as const)
+                    : ('direct' as const),
+            }))
+        : undefined;
+
+    secondaryDraft = {
+      channel: targetChannel,
+      is_primary: targetChannel === primaryChannel,
+      ...(parsedSubjects?.length ? { subject_lines: parsedSubjects } : {}),
+      body: longForm ? cleanedBody : cleanedBody.slice(0, 320),
+      hook_usage:
+        typeof parsed.hook_usage === 'string' && parsed.hook_usage.trim()
+          ? parsed.hook_usage.trim()
+          : `Tailored ${targetChannel} message grounded in verified research for ${prospectName}.`,
+      generated_at: now,
+      edited_by_human: false,
+    };
+  } catch (err) {
+    console.warn(`Secondary channel (${targetChannel}) LLM call failed, using deterministic fallback:`, err);
+    const adaptive = buildAdaptivePersonalizationEntry({
+      projectId,
+      researchEntry: entry,
+      brief,
+      settings,
+      leadSettings: existing.lead_settings ?? undefined,
+      existing,
+    });
+    const fallbackBody = longForm
+      ? adaptive.copy?.email_body || existing.copy?.email_body || ''
+      : adaptive.copy?.linkedin_message || existing.copy?.linkedin_message || '';
+    secondaryDraft = {
+      channel: targetChannel,
+      is_primary: targetChannel === primaryChannel,
+      ...(longForm && adaptive.copy?.subject_lines ? { subject_lines: adaptive.copy.subject_lines } : {}),
+      body: fallbackBody,
+      hook_usage: `Tailored ${targetChannel} message built from verified research for ${prospectName}.`,
+      generated_at: now,
+      edited_by_human: false,
+    };
+  }
+
+  // Merge cleanly into existing.channel_drafts without disturbing the primary draft
+  const existingChannelDrafts: Partial<Record<OutreachPlatformChannel, ChannelDraft>> = {
+    ...(existing.channel_drafts ?? {}),
+  };
+  if (!existingChannelDrafts[primaryChannel] && existing.copy) {
+    existingChannelDrafts[primaryChannel] = buildPrimaryChannelDraft(
+      primaryChannel,
+      existing.copy,
+      existing.generated_at || now,
+    );
+  }
+  existingChannelDrafts[targetChannel] = secondaryDraft;
+
+  const updatedCopy: OutreachCopy | null = existing.copy
+    ? {
+        ...existing.copy,
+        ...(targetChannel === 'linkedin' ? { linkedin_message: secondaryDraft.body } : {}),
+        ...(targetChannel === 'email'
+          ? {
+              email_body: secondaryDraft.body,
+              ...(secondaryDraft.subject_lines?.length
+                ? { subject_lines: secondaryDraft.subject_lines }
+                : {}),
+            }
+          : {}),
+      }
+    : existing.copy;
+
+  const updatedEntry: PersonalizationEntry = {
+    ...existing,
+    primary_channel: primaryChannel,
+    channel_drafts: existingChannelDrafts,
+    copy: updatedCopy,
+    updated_at: now,
+  };
+
+  return { entry: updatedEntry, draft: secondaryDraft };
 }
 
 /**
@@ -1555,6 +1833,10 @@ export function buildAdaptivePersonalizationEntry(params: {
   });
 
   const now = new Date().toISOString();
+  const primaryChannel = selectPrimaryOutreachChannel(rec, strategy);
+  const channelDrafts: Partial<Record<OutreachPlatformChannel, ChannelDraft>> = {
+    [primaryChannel]: buildPrimaryChannelDraft(primaryChannel, copy, now),
+  };
   return {
     personalization_version: PERSONALIZATION_VERSION,
     record_id: rec.record_id,
@@ -1565,6 +1847,8 @@ export function buildAdaptivePersonalizationEntry(params: {
     batch_number: existing?.batch_number ?? researchEntry.batch_number ?? null,
     status: existing?.status === 'approved' ? 'approved' : 'draft',
     strategy,
+    primary_channel: primaryChannel,
+    channel_drafts: channelDrafts,
     copy,
     ai_copy: copy,
     edited_by_human: false,

@@ -3343,6 +3343,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "lead_rating": {
+          "name": "lead_rating",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -3591,6 +3597,10 @@
         "campaign_prospects_rejection_reason_check": {
           "name": "campaign_prospects_rejection_reason_check",
           "value": "\"campaign_prospects\".\"research_status\" <> 'rejected' or nullif(trim(\"campaign_prospects\".\"rejection_reason\"), '') is not null"
+        },
+        "campaign_prospects_lead_rating_check": {
+          "name": "campaign_prospects_lead_rating_check",
+          "value": "\"campaign_prospects\".\"lead_rating\" is null or (\"campaign_prospects\".\"lead_rating\" >= 1 and \"campaign_prospects\".\"lead_rating\" <= 10)"
         }
       },
       "isRLSEnabled": false

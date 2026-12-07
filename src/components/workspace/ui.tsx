@@ -24,7 +24,7 @@ type IconName =
   | 'home' | 'review' | 'list' | 'send' | 'chart' | 'plug' | 'settings' | 'search' | 'plus' | 'chevronDown'
   | 'chevronRight' | 'chevronLeft' | 'arrowRight' | 'arrowLeft' | 'check' | 'x' | 'close' | 'shield' | 'pin' | 'bell'
   | 'copy' | 'refresh' | 'edit' | 'sparkle' | 'warning' | 'info' | 'link' | 'filter' | 'updown' | 'menu' | 'spinner'
-  | 'external' | 'message' | 'mail' | 'trash' | 'download' | 'users' | 'userPlus';
+  | 'external' | 'message' | 'mail' | 'trash' | 'download' | 'users' | 'userPlus' | 'lock';
 
 const PATHS: Record<IconName, ReactNode> = {
   home: <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />,
@@ -65,6 +65,7 @@ const PATHS: Record<IconName, ReactNode> = {
   download: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="7 10 12 15 17 10" /><line x1="12" y1="15" x2="12" y2="3" /></>,
   users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M22 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></>,
   userPlus: <><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="8.5" cy="7" r="4" /><line x1="20" y1="8" x2="20" y2="14" /><line x1="23" y1="11" x2="17" y2="11" /></>,
+  lock: <><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
 };
 
 export function Icon({ name, size = 16, stroke = 2, className = '' }: { name: IconName; size?: number; stroke?: number; className?: string }) {

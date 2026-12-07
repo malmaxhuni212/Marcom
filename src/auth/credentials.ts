@@ -95,6 +95,8 @@ export async function bootstrapSharedPilotCredential(
       passwordHash,
       credentialVersion: 1,
       passwordChangedAt: now,
+      isAdmin: true,
+      canUsePaidModels: true,
       status: 'active',
       updatedAt: now,
     });

@@ -1,6 +1,6 @@
 {
   "id": "3524f2d2-9476-47be-9cb1-3b311102a368",
-  "prevId": "f52a17a5-4a1f-446d-9b15-47c30915e2f0",
+  "prevId": "7c9f85d9-1d24-4586-a6e4-2f0e958410d9",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2987,6 +2987,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "lead_rating": {
+          "name": "lead_rating",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -3235,6 +3241,10 @@
         "campaign_prospects_rejection_reason_check": {
           "name": "campaign_prospects_rejection_reason_check",
           "value": "\"campaign_prospects\".\"research_status\" <> 'rejected' or nullif(trim(\"campaign_prospects\".\"rejection_reason\"), '') is not null"
+        },
+        "campaign_prospects_lead_rating_check": {
+          "name": "campaign_prospects_lead_rating_check",
+          "value": "\"campaign_prospects\".\"lead_rating\" is null or (\"campaign_prospects\".\"lead_rating\" >= 1 and \"campaign_prospects\".\"lead_rating\" <= 10)"
         }
       },
       "isRLSEnabled": false

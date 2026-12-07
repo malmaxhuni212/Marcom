@@ -39,9 +39,15 @@ import type {
 } from '@/marcom/schemas/personalization';
 import type { ResearchEntry, ReviewStatus } from '@/marcom/schemas/research-record';
 import { resolveLeadStatus, type LeadStatus } from '@/marcom/research/status';
+import {
+  DEFAULT_FREE_MODEL_ID,
+  DEFAULT_PAID_WRITER_MODEL_ID,
+  isPaidModelId,
+} from '@/marcom/ai/model-registry';
 import type { Project } from '@/types';
 
 const ACTIVE_PROJECT_KEY = 'marcom_active_project';
+const SELECTED_MODEL_KEY = 'marcom_selected_ai_model';
 
 export interface ProjectBundle {
   projectId: string;
@@ -113,6 +119,10 @@ interface WorkspaceValue {
   closeShareProject: () => void;
   // Guest & Team access state
   isGuest: boolean;
+  isAdmin: boolean;
+  canUsePaidModels: boolean;
+  selectedAiModel: string;
+  setSelectedAiModel: (modelId: string) => void;
   userDisplayName: string;
   workspaceId: string | null;
   workspaceName: string | null;
@@ -184,6 +194,9 @@ function WorkspaceProviderRoot({
   const [workspaceName, setWorkspaceName] = useState<string | null>(null);
   const [workspaceKind, setWorkspaceKind] = useState<'personal' | 'shared' | null>(null);
   const [userRole, setUserRole] = useState<WorkspaceRole | null>(null);
+  const [isAdmin, setIsAdmin] = useState<boolean>(false);
+  const [canUsePaidModels, setCanUsePaidModels] = useState<boolean>(false);
+  const [selectedAiModelState, setSelectedAiModelState] = useState<string>(DEFAULT_FREE_MODEL_ID);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [guestQuota, setGuestQuota] = useState<GuestQuotaSnapshot | null>(() =>
     getLatestGuestQuota(),
@@ -251,6 +264,25 @@ function WorkspaceProviderRoot({
       setWorkspaceName(info.workspaceName);
       setWorkspaceKind(info.workspaceKind);
       setUserRole(info.role);
+      setIsAdmin(info.isAdmin);
+      setCanUsePaidModels(info.canUsePaidModels);
+      setSelectedAiModelState((prev) => {
+        if (!info.canUsePaidModels && isPaidModelId(prev)) {
+          return DEFAULT_FREE_MODEL_ID;
+        }
+        try {
+          const saved = window.localStorage.getItem(SELECTED_MODEL_KEY);
+          if (saved) {
+            if (!info.canUsePaidModels && isPaidModelId(saved)) {
+              return DEFAULT_FREE_MODEL_ID;
+            }
+            return saved;
+          }
+        } catch {
+          // Ignore storage error
+        }
+        return info.canUsePaidModels ? DEFAULT_PAID_WRITER_MODEL_ID : DEFAULT_FREE_MODEL_ID;
+      });
       if (info.authenticated) {
         void refreshWorkspaces();
       } else {
@@ -1009,6 +1041,26 @@ function WorkspaceProviderRoot({
     setShareModalProjectId(null);
   }, []);
 
+  const setSelectedAiModel = useCallback(
+    (modelId: string) => {
+      if (!canUsePaidModels && isPaidModelId(modelId)) {
+        return;
+      }
+      setSelectedAiModelState(modelId);
+      try {
+        window.localStorage.setItem(SELECTED_MODEL_KEY, modelId);
+      } catch {
+        // Ignore storage error
+      }
+    },
+    [canUsePaidModels],
+  );
+
+  const effectiveSelectedAiModel =
+    !canUsePaidModels && isPaidModelId(selectedAiModelState)
+      ? DEFAULT_FREE_MODEL_ID
+      : selectedAiModelState;
+
   const value = useMemo<WorkspaceValue>(
     () => ({
       projects,
@@ -1046,6 +1098,10 @@ function WorkspaceProviderRoot({
       openShareProject,
       closeShareProject,
       isGuest,
+      isAdmin,
+      canUsePaidModels,
+      selectedAiModel: effectiveSelectedAiModel,
+      setSelectedAiModel,
       userDisplayName,
       workspaceId,
       workspaceName,
@@ -1088,6 +1144,10 @@ function WorkspaceProviderRoot({
       openShareProject,
       closeShareProject,
       isGuest,
+      isAdmin,
+      canUsePaidModels,
+      effectiveSelectedAiModel,
+      setSelectedAiModel,
       userDisplayName,
       workspaceId,
       workspaceName,

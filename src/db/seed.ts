@@ -28,6 +28,8 @@ async function main(): Promise<void> {
         emailNormalized: 'local-pilot@invalid.local',
         displayName: 'Local Pilot User',
         authMethod: 'local_actor',
+        isAdmin: true,
+        canUsePaidModels: true,
         status: 'active',
       })
       .onConflictDoNothing();

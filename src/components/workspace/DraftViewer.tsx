@@ -2,9 +2,14 @@
 
 import { useMemo, useState } from 'react';
 import { authenticatedFetch } from '@/auth/client';
-import type { PersonalizationEntry, PersonalizationSettings } from '@/marcom/schemas/personalization';
+import type {
+  OutreachPlatformChannel,
+  PersonalizationEntry,
+  PersonalizationSettings,
+} from '@/marcom/schemas/personalization';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import DraftFeedbackPanel from './DraftFeedbackPanel';
+import { useWorkspace } from './WorkspaceContext';
 import { useClipboard } from './prospect-parts';
 import { Icon, Spinner, btnPrimary, btnSecondary } from './ui';
 import {
@@ -111,15 +116,15 @@ export default function DraftViewer({
   onSettingsUpdated?: (settings: PersonalizationSettings) => void;
   initialChannel?: DraftChannel;
 }) {
-  const [channel, setChannel] = useState<DraftChannel>(initialChannel ?? primaryChannel(draft, researchEntry));
+  const { selectedAiModel } = useWorkspace();
+  const primaryCh = primaryChannel(draft, researchEntry);
+  const [channel, setChannel] = useState<DraftChannel>(initialChannel ?? primaryCh);
   const [subjectIndex, setSubjectIndex] = useState(0);
   const [editing, setEditing] = useState(false);
-  const [edits, setEdits] = useState<Record<'email' | 'linkedin' | 'follow_up', string>>({
-    email: draft.copy?.email_body ?? '',
-    linkedin: draft.copy?.linkedin_message ?? '',
-    follow_up: draft.copy?.follow_up_body ?? '',
-  });
-  const [busy, setBusy] = useState<'save' | 'rewrite' | 'status' | null>(null);
+  const [editText, setEditText] = useState<string>(() => messageFor(draft, initialChannel ?? primaryCh));
+  const [busy, setBusy] = useState<'save' | 'rewrite' | 'status' | 'secondary' | null>(null);
+  const [secondaryPickerOpen, setSecondaryPickerOpen] = useState(false);
+  const [generatingPlatform, setGeneratingPlatform] = useState<OutreachPlatformChannel | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { copied, copy } = useClipboard();
@@ -127,11 +132,12 @@ export default function DraftViewer({
   const strategy = draft.strategy;
   const qa = draft.qa;
 
-  const editBucket = isShortSocialChannel(channel)
-    ? 'linkedin'
-    : channel === 'follow_up'
-      ? 'follow_up'
-      : 'email';
+  const selectChannel = (nextChannel: DraftChannel) => {
+    setChannel(nextChannel);
+    setSubjectIndex(0);
+    setEditing(false);
+    setEditText(messageFor(draft, nextChannel));
+  };
 
   const markers = useMemo<Marker[]>(() => {
     const list: Marker[] = [];
@@ -165,19 +171,64 @@ export default function DraftViewer({
     setBusy('save');
     setError(null);
     try {
-      await patch({
-        copy: {
-          ...draft.copy,
-          email_body: edits.email,
-          linkedin_message: edits.linkedin,
-          follow_up_body: edits.follow_up,
-        },
-      });
+      if (channel !== 'follow_up' && draft.channel_drafts) {
+        await patch({
+          channelDraft: {
+            channel,
+            body: editText,
+          },
+        });
+      } else {
+        await patch({
+          copy: {
+            ...draft.copy,
+            email_body: channel === 'email' || channel === 'contact_form' || channel === 'website_form' ? editText : draft.copy.email_body,
+            linkedin_message: isShortSocialChannel(channel) ? editText : draft.copy.linkedin_message,
+            follow_up_body: channel === 'follow_up' ? editText : draft.copy.follow_up_body,
+          },
+        });
+      }
       setEditing(false);
     } catch (saveError) {
       setError((saveError as Error).message);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const generateForPlatform = async (targetPlatform: OutreachPlatformChannel) => {
+    setBusy('secondary');
+    setGeneratingPlatform(targetPlatform);
+    setSecondaryPickerOpen(false);
+    setError(null);
+    try {
+      const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recordId: draft.record_id,
+          secondaryChannel: targetPlatform,
+          model: selectedAiModel,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      const updated =
+        (data.item as PersonalizationEntry | undefined) ||
+        (data.entry as PersonalizationEntry | undefined) ||
+        (data.items as PersonalizationEntry[] | undefined)?.find((item) => item.record_id === draft.record_id);
+      if (!response.ok || !updated) {
+        throw new Error(data.error || `Could not generate a ${CHANNEL_LABEL[targetPlatform]} draft.`);
+      }
+      onUpdated(updated);
+      setChannel(targetPlatform);
+      setSubjectIndex(0);
+      setEditText(messageFor(updated, targetPlatform));
+      setEditing(false);
+    } catch (genError) {
+      setError((genError as Error).message);
+    } finally {
+      setBusy(null);
+      setGeneratingPlatform(null);
     }
   };
 
@@ -188,7 +239,7 @@ export default function DraftViewer({
       const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ recordId: draft.record_id, force: true }),
+        body: JSON.stringify({ recordId: draft.record_id, force: true, model: selectedAiModel }),
       });
       const data = await response.json().catch(() => ({}));
       const updated =
@@ -197,11 +248,9 @@ export default function DraftViewer({
         (data.results as PersonalizationEntry[] | undefined)?.find((item) => item.record_id === draft.record_id);
       if (!response.ok || !updated) throw new Error(data.error || 'The draft could not be rewritten.');
       onUpdated(updated);
-      setEdits({
-        email: updated.copy?.email_body ?? '',
-        linkedin: updated.copy?.linkedin_message ?? '',
-        follow_up: updated.copy?.follow_up_body ?? '',
-      });
+      const nextPrimary = primaryChannel(updated, researchEntry);
+      setChannel(nextPrimary);
+      setEditText(messageFor(updated, nextPrimary));
       setEditing(false);
     } catch (rewriteError) {
       setError((rewriteError as Error).message);
@@ -260,8 +309,8 @@ export default function DraftViewer({
     );
   }
 
-  const text = editing ? edits[editBucket] : messageFor(draft, channel);
-  const subject = subjectFor(draft, subjectIndex);
+  const text = editing ? editText : messageFor(draft, channel);
+  const subject = subjectFor(draft, subjectIndex, channel);
   const to = targetForChannel(targets, channel);
 
   const verifiedHooks = qa?.verified_hook_ids.length ?? 0;
@@ -291,22 +340,50 @@ export default function DraftViewer({
   if (strategy?.readiness === 'needs_more_research') checks.push({ text: 'Strategist suggested more research', tone: 'warn' });
   const linkedInTooLong = isShortSocialChannel(channel) && text.length > 300;
 
-  const channels: { id: DraftChannel; dot: string }[] = [
-    { id: 'email', dot: targets.email ? '#5BD69A' : '#F2C36B' },
-    { id: 'linkedin', dot: targets.linkedin ? '#5BD69A' : '#F2C36B' },
-    ...targets.extraSocials.map((social) => ({
-      id: social.platform as DraftChannel,
-      dot: '#5BD69A',
-    })),
-    { id: 'whatsapp', dot: targets.phone ? '#5BD69A' : '#F2C36B' },
-    { id: 'website_form', dot: targets.website ? '#5BD69A' : '#F2C36B' },
-    { id: 'follow_up', dot: targets.email ? '#8A909C' : '#F2C36B' },
+  const dotForChannel = (ch: DraftChannel): string => {
+    if (ch === 'email' || ch === 'follow_up') return targets.email ? '#5BD69A' : '#F2C36B';
+    if (ch === 'linkedin') return targets.linkedin ? '#5BD69A' : '#F2C36B';
+    if (ch === 'whatsapp') return targets.phone ? '#5BD69A' : '#F2C36B';
+    if (ch === 'contact_form' || ch === 'website_form') return targets.website ? '#5BD69A' : '#F2C36B';
+    return targets.extraSocials.some((s) => s.platform === ch) ? '#5BD69A' : '#F2C36B';
+  };
+
+  // Show ONLY generated channels by default: 1 primary draft + any on-demand secondary drafts
+  const generatedChannelIds: DraftChannel[] = (() => {
+    const ordered: DraftChannel[] = [primaryCh];
+    if (draft.channel_drafts) {
+      for (const key of Object.keys(draft.channel_drafts) as OutreachPlatformChannel[]) {
+        if (draft.channel_drafts[key]?.body && !ordered.includes(key)) {
+          ordered.push(key);
+        }
+      }
+    }
+    return ordered;
+  })();
+
+  const channels: { id: DraftChannel; dot: string; isPrimary: boolean }[] = generatedChannelIds.map((id) => ({
+    id,
+    dot: dotForChannel(id),
+    isPrimary: id === primaryCh,
+  }));
+
+  const SECONDARY_PLATFORM_OPTIONS: OutreachPlatformChannel[] = [
+    'email',
+    'linkedin',
+    'instagram',
+    'x',
+    'contact_form',
+    'whatsapp',
+    'facebook',
   ];
+  const availableSecondaryPlatforms = SECONDARY_PLATFORM_OPTIONS.filter(
+    (platform) => !generatedChannelIds.includes(platform),
+  );
   const howText = (ch: DraftChannel): string => {
     if (ch === 'email') return 'Copy the subject and message, then paste them into your own email. Nothing is sent from MARCOM.';
     if (ch === 'linkedin') return 'Copy the note, open their profile and paste it into a connection request or message.';
     if (ch === 'whatsapp') return 'Copy this short message to send via WhatsApp or SMS when a mobile number is available.';
-    if (ch === 'website_form') return 'Copy each field into their contact form. Most website forms ask for these fields.';
+    if (ch === 'contact_form' || ch === 'website_form') return 'Copy each field into their contact form. Most website forms ask for these fields.';
     if (ch === 'follow_up') return 'A short follow-up message to send yourself 4–6 days later if there is no reply.';
     return `Copy the profile link or click Open to visit their ${CHANNEL_LABEL[ch]} profile, then paste this short message.`;
   };
@@ -325,28 +402,97 @@ export default function DraftViewer({
 
   return (
     <div className="flex flex-col gap-3.5">
-      {/* 5 Channel Pills matching Screenshot 1 */}
-      <div role="tablist" aria-label="Channel" className="flex flex-wrap gap-2">
-        {channels.map((item) => {
-          const on = item.id === channel;
-          return (
+      {/* Primary Draft + On-Demand Secondary Platform Tabs */}
+      <div className="flex flex-col gap-2.5">
+        <div role="tablist" aria-label="Channel" className="flex flex-wrap items-center gap-2">
+          {channels.map((item) => {
+            const on = item.id === channel;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => selectChannel(item.id)}
+                className={`inline-flex h-9 items-center gap-[7px] rounded-full border px-[13px] text-[13px] font-semibold transition ${
+                  on
+                    ? 'border-[#5ED3DF] bg-[#F1F2F4] text-[#0E1014] shadow-[0_0_0_2px_rgba(94,211,223,0.35)]'
+                    : 'border-[#2A2F39] bg-[#171A20] text-[#F1F2F4] hover:border-[#3A3F4A]'
+                }`}
+              >
+                <span aria-hidden="true" className="h-[7px] w-[7px] rounded-full" style={{ background: item.dot }} />
+                {CHANNEL_LABEL[item.id]}
+                {item.isPrimary && (
+                  <span
+                    className={`rounded-full px-1.5 py-px text-[10px] font-bold uppercase ${
+                      on ? 'bg-[#0E1014]/15 text-[#0E1014]' : 'bg-[#12313A] text-[#9BE6EE]'
+                    }`}
+                  >
+                    Primary
+                  </span>
+                )}
+              </button>
+            );
+          })}
+
+          {availableSecondaryPlatforms.length > 0 && (
             <button
-              key={item.id}
               type="button"
-              role="tab"
-              aria-selected={on}
-              onClick={() => setChannel(item.id)}
-              className={`inline-flex h-9 items-center gap-[7px] rounded-full border px-[13px] text-[13px] font-semibold transition ${
-                on
-                  ? 'border-[#5ED3DF] bg-[#F1F2F4] text-[#0E1014] shadow-[0_0_0_2px_rgba(94,211,223,0.35)]'
-                  : 'border-[#2A2F39] bg-[#171A20] text-[#F1F2F4] hover:border-[#3A3F4A]'
-              }`}
+              disabled={busy === 'secondary'}
+              onClick={() => setSecondaryPickerOpen((open) => !open)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full border border-dashed border-[#3A4352] bg-[#12151A] px-3.5 text-[12.5px] font-semibold text-[#9BE6EE] transition hover:border-[#5ED3DF] hover:bg-[#15252D] disabled:opacity-60"
             >
-              <span aria-hidden="true" className="h-[7px] w-[7px] rounded-full" style={{ background: item.dot }} />
-              {CHANNEL_LABEL[item.id]}
+              {busy === 'secondary' && generatingPlatform ? (
+                <>
+                  <Spinner /> Drafting {CHANNEL_LABEL[generatingPlatform]}…
+                </>
+              ) : (
+                <>
+                  <Icon name="plus" size={14} /> Generate for another platform
+                </>
+              )}
             </button>
-          );
-        })}
+          )}
+        </div>
+
+        {secondaryPickerOpen && availableSecondaryPlatforms.length > 0 && (
+          <div className="flex flex-col gap-2 rounded-2xl border border-[#2E6B75]/60 bg-[#11191E] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#D5D8DE]">
+                Choose a secondary platform to draft a tailored message for {draft.prospect_name}:
+              </span>
+              <button
+                type="button"
+                onClick={() => setSecondaryPickerOpen(false)}
+                className="border-0 bg-transparent text-xs font-semibold text-[#8A909C] hover:text-[#F1F2F4]"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {availableSecondaryPlatforms.map((platform) => {
+                const hasRoute = Boolean(targetForChannel(targets, platform));
+                return (
+                  <button
+                    key={platform}
+                    type="button"
+                    disabled={busy === 'secondary'}
+                    onClick={() => void generateForPlatform(platform)}
+                    className="inline-flex h-8 items-center gap-2 rounded-full border border-[#2A2F39] bg-[#171A20] px-3 text-xs font-semibold text-[#F1F2F4] transition hover:border-[#5ED3DF] hover:bg-[#1E242D]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="h-[7px] w-[7px] rounded-full"
+                      style={{ background: hasRoute ? '#5BD69A' : '#8A909C' }}
+                    />
+                    {CHANNEL_LABEL[platform]}
+                    {hasRoute && <span className="text-[10px] text-[#8EE6B6]">Available</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {strategy?.readiness === 'needs_more_research' && (
@@ -356,8 +502,8 @@ export default function DraftViewer({
         </div>
       )}
 
-      {/* Website Form Channel View (Matching Screenshot 1) */}
-      {channel === 'website_form' ? (
+      {/* Website / Contact Form Channel View */}
+      {channel === 'website_form' || channel === 'contact_form' ? (
         <div className="flex flex-col overflow-hidden rounded-[18px] border border-[#2A2F39] bg-[#171A20]">
           <div className="flex items-start gap-3 border-b border-[#2A2F39] px-[18px] py-3.5 text-sm">
             <span className="w-[52px] shrink-0 pt-0.5 text-[#8A909C]">Form</span>
@@ -475,8 +621,8 @@ export default function DraftViewer({
               {editing ? (
                 <textarea
                   aria-label="Website form message"
-                  value={edits.email}
-                  onChange={(event) => setEdits((current) => ({ ...current, email: event.target.value }))}
+                  value={editText}
+                  onChange={(event) => setEditText(event.target.value)}
                   rows={8}
                   className="w-full resize-y rounded-lg border border-[#2A2F39] bg-[#0E1014] p-3 text-sm leading-relaxed text-[#F1F2F4] outline-none"
                 />
@@ -597,8 +743,8 @@ export default function DraftViewer({
           {editing ? (
             <textarea
               aria-label={`${CHANNEL_LABEL[channel]} message`}
-              value={edits[editBucket]}
-              onChange={(event) => setEdits((current) => ({ ...current, [editBucket]: event.target.value }))}
+              value={editText}
+              onChange={(event) => setEditText(event.target.value)}
               rows={isShortSocialChannel(channel) ? 6 : 12}
               className="w-full resize-y border-0 bg-[#12151A] px-[18px] py-4 text-[14.5px] leading-[1.65] text-[#F1F2F4] outline-none"
             />
@@ -753,11 +899,7 @@ export default function DraftViewer({
               disabled={busy !== null}
               onClick={() => {
                 setEditing(false);
-                setEdits({
-                  email: draft.copy?.email_body ?? '',
-                  linkedin: draft.copy?.linkedin_message ?? '',
-                  follow_up: draft.copy?.follow_up_body ?? '',
-                });
+                setEditText(messageFor(draft, channel));
               }}
               className={`${btnSecondary} h-[46px]`}
             >
@@ -773,8 +915,16 @@ export default function DraftViewer({
             </button>
           </>
         ) : (
-          <button type="button" disabled={busy !== null} onClick={() => setEditing(true)} className={`${btnSecondary} h-[46px]`}>
-            Save draft
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() => {
+              setEditText(messageFor(draft, channel));
+              setEditing(true);
+            }}
+            className={`${btnSecondary} h-[46px]`}
+          >
+            Edit draft
           </button>
         )}
         <button
@@ -785,7 +935,7 @@ export default function DraftViewer({
         >
           <Icon name="check" size={16} /> {draft.status === 'approved' ? 'Approved' : 'Approve draft'}
         </button>
-        {channel === 'website_form' && formHref ? (
+        {(channel === 'website_form' || channel === 'contact_form') && formHref ? (
           <a
             href={formHref}
             target="_blank"
@@ -813,11 +963,7 @@ export default function DraftViewer({
           onToggleOpen={() => setFeedbackOpen((v) => !v)}
           onDraftUpdated={(updated) => {
             onUpdated(updated);
-            setEdits({
-              email: updated.copy?.email_body ?? '',
-              linkedin: updated.copy?.linkedin_message ?? '',
-              follow_up: updated.copy?.follow_up_body ?? '',
-            });
+            setEditText(messageFor(updated, channel));
             setEditing(false);
           }}
           onSettingsUpdated={onSettingsUpdated}

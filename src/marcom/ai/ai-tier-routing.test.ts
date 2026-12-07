@@ -267,3 +267,99 @@ test('GeminiProvider, OpenAIProvider, and PerplexitySearchProvider format reques
   assert.equal(pplxResp.candidates[0]?.url, 'https://valid.org/about');
   assert.equal(pplxResp.warnings.length, 1);
 });
+
+test('Feature 2: model registry classifies free/paid tiers and enforces 403 Forbidden for unauthorized paid model requests', async () => {
+  const { MODEL_REGISTRY } = await import('./model-registry');
+  const { enforceRequestedModelAccess, resolveUserAiEntitlement } = await import('./tier');
+
+  // Every model in the registry has an explicit 'free' or 'paid' tier
+  assert.ok(MODEL_REGISTRY.length >= 5);
+  for (const model of MODEL_REGISTRY) {
+    assert.ok(model.tier === 'free' || model.tier === 'paid', `Model ${model.id} must have an explicit tier`);
+  }
+
+  // System pilot admin (LOCAL_USER_ID / shared-pilot) gets isAdmin=true and canUsePaidModels=true
+  const pilotAdmin = await resolveUserAiEntitlement({
+    isGuest: false,
+    actor: {
+      workspaceId: LOCAL_WORKSPACE_ID,
+      userId: LOCAL_USER_ID,
+      membershipId: LOCAL_MEMBERSHIP_ID,
+    },
+    env: {},
+  });
+  assert.equal(pilotAdmin.isAdmin, true);
+  assert.equal(pilotAdmin.canUsePaidModels, true);
+  assert.equal(pilotAdmin.tier, 'paid');
+
+  // Newly registered / regular user defaults to free models only
+  const regularActor = {
+    workspaceId: '20000000-0000-4000-8000-000000000001',
+    userId: '20000000-0000-4000-8000-000000000002',
+    membershipId: '20000000-0000-4000-8000-000000000003',
+  };
+  const regularEntitlement = await resolveUserAiEntitlement({
+    isGuest: false,
+    actor: regularActor,
+    userEmail: 'new.signup@example.com',
+    env: {},
+  });
+  assert.equal(regularEntitlement.isAdmin, false);
+  assert.equal(regularEntitlement.canUsePaidModels, false);
+  assert.equal(regularEntitlement.tier, 'free');
+
+  // Unauthorized user requesting a paid model is strictly rejected with 403 Forbidden
+  const rejectedPaidModel = await enforceRequestedModelAccess({
+    isGuest: false,
+    actor: regularActor,
+    userEmail: 'new.signup@example.com',
+    requestedModel: 'gpt-4o',
+    env: {},
+  });
+  assert.equal(rejectedPaidModel.ok, false);
+  if (!rejectedPaidModel.ok) {
+    assert.equal(rejectedPaidModel.status, 403);
+    assert.equal(rejectedPaidModel.response.status, 403);
+  }
+
+  // Unauthorized user requesting a free model is allowed
+  const allowedFreeModel = await enforceRequestedModelAccess({
+    isGuest: false,
+    actor: regularActor,
+    userEmail: 'new.signup@example.com',
+    requestedModel: 'openai/gpt-oss-20b',
+    env: {},
+  });
+  assert.equal(allowedFreeModel.ok, true);
+  if (allowedFreeModel.ok) {
+    assert.equal(allowedFreeModel.effectiveTier, 'free');
+  }
+
+  // Guest requesting paid tier is strictly rejected with 403 Forbidden
+  const rejectedGuest = await enforceRequestedModelAccess({
+    isGuest: true,
+    requestedTier: 'paid',
+    env: {},
+  });
+  assert.equal(rejectedGuest.ok, false);
+  if (!rejectedGuest.ok) {
+    assert.equal(rejectedGuest.status, 403);
+  }
+
+  // Admin requesting a paid model is permitted
+  const allowedAdminPaid = await enforceRequestedModelAccess({
+    isGuest: false,
+    actor: {
+      workspaceId: LOCAL_WORKSPACE_ID,
+      userId: LOCAL_USER_ID,
+      membershipId: LOCAL_MEMBERSHIP_ID,
+    },
+    requestedModel: 'gpt-4o',
+    env: {},
+  });
+  assert.equal(allowedAdminPaid.ok, true);
+  if (allowedAdminPaid.ok) {
+    assert.equal(allowedAdminPaid.effectiveTier, 'paid');
+    assert.equal(allowedAdminPaid.requestedModel?.id, 'gpt-4o');
+  }
+});

@@ -2425,3 +2425,120 @@ test('category templates starting with "I came across" are preserved, enforced a
     'QA must flag when the template official URL is dropped from the email draft',
   );
 });
+
+test('Feature 3: single primary outreach draft defaults to email (or best available channel) and generates secondary platform drafts on demand', async () => {
+  const { selectPrimaryOutreachChannel } = await import('../../schemas/personalization');
+  const { generateSecondaryChannelDraft } = await import('./agent');
+  const { GeneratePersonalizationRequestSchema } = await import('../../personalization/request-contract');
+
+  // 1. Primary channel defaults to email whenever email exists
+  assert.equal(
+    selectPrimaryOutreachChannel({
+      public_contact: [{ kind: 'email', value: 'editor@indiepress.co.uk' }],
+      social_profiles: [{ platform: 'linkedin', profile_url: 'https://linkedin.com/in/editor' }],
+    }),
+    'email',
+  );
+
+  // 2. When no email exists, selects the single best available channel (contact_form > linkedin > instagram > website_form)
+  assert.equal(
+    selectPrimaryOutreachChannel({
+      public_contact: [],
+      social_profiles: [{ platform: 'linkedin', profile_url: 'https://linkedin.com/in/poet' }],
+    }),
+    'linkedin',
+  );
+  assert.equal(
+    selectPrimaryOutreachChannel({
+      public_contact: [],
+      social_profiles: [{ platform: 'instagram', profile_url: 'https://instagram.com/indiepoet' }],
+    }),
+    'instagram',
+  );
+  assert.equal(
+    selectPrimaryOutreachChannel({
+      public_contact: [{ kind: 'contact_form', value: 'https://smallpress.org/contact' }],
+      social_profiles: [{ platform: 'instagram', profile_url: 'https://instagram.com/smallpress' }],
+    }),
+    'contact_form',
+  );
+
+  // 3. Initial draft generation produces ONLY 1 primary channel draft
+  const brief = makeBrief();
+  const settings = makeSettings();
+  const entry = makeResearchEntry({
+    record_id: 'rec-primary-only',
+    public_contact: [
+      { kind: 'email', value: 'maya.editor@smallpress.co.uk', is_professional: true, source_ids: ['S1'], confidence: 'verified' },
+    ],
+    social_profiles: [
+      { platform: 'linkedin', profile_url: 'https://linkedin.com/in/maya-editor', username: 'maya-editor', display_name: 'Maya Editor', verified_status: true, confidence: 'verified', source_ids: ['S1'] },
+      { platform: 'instagram', profile_url: 'https://instagram.com/smallpress', username: 'smallpress', display_name: 'Small Press', verified_status: true, confidence: 'verified', source_ids: ['S1'] },
+    ],
+  });
+
+  const initial = buildAdaptivePersonalizationEntry({
+    projectId: 'proj-single-primary',
+    researchEntry: entry,
+    brief,
+    settings,
+  });
+  assert.equal(initial.primary_channel, 'email');
+  assert.ok(initial.channel_drafts);
+  assert.deepEqual(Object.keys(initial.channel_drafts!), ['email'], 'Initial generation must produce only 1 primary draft');
+  assert.equal(initial.channel_drafts!.email?.is_primary, true);
+
+  // 4. On-demand secondary platform generation creates a concise Instagram DM while preserving the primary email draft
+  let capturedPrompt = '';
+  const mockSecondaryWriter: LLMProvider = {
+    name: 'mock-writer',
+    model: 'gpt-4o-mini',
+    async complete(req: LLMRequest) {
+      capturedPrompt = req.user;
+      return JSON.stringify({
+        body: 'Hi Marcus, loved seeing your Orkney microgrid pilot. We are bringing 120 municipal utilities together in London and thought your perspective would fit well. Open to a quick overview?',
+        hook_usage: 'Referenced Orkney microgrid pilot in a concise Instagram DM.',
+      });
+    },
+  };
+
+  const { entry: withInstagram, draft: instagramDraft } = await generateSecondaryChannelDraft({
+    projectId: 'proj-single-primary',
+    brief,
+    entry,
+    existing: initial,
+    settings,
+    targetChannel: 'instagram',
+    writerProvider: mockSecondaryWriter,
+  });
+
+  assert.match(capturedPrompt, /Target Platform: INSTAGRAM/);
+  assert.match(capturedPrompt, /NO email subject line/i);
+  assert.equal(instagramDraft.channel, 'instagram');
+  assert.equal(instagramDraft.is_primary, false);
+  assert.equal(instagramDraft.subject_lines, undefined);
+  assert.ok(instagramDraft.body.length <= 320);
+
+  // Primary email draft remains intact alongside the newly generated Instagram draft
+  assert.equal(withInstagram.primary_channel, 'email');
+  assert.equal(withInstagram.channel_drafts?.email?.is_primary, true);
+  assert.equal(withInstagram.channel_drafts?.email?.body, initial.channel_drafts?.email?.body);
+  assert.equal(withInstagram.channel_drafts?.instagram?.is_primary, false);
+  assert.equal(withInstagram.channel_drafts?.instagram?.body, instagramDraft.body);
+
+  // 5. Request contract accepts secondaryChannel + model, and rejects secondaryChannel without recordId
+  assert.equal(
+    GeneratePersonalizationRequestSchema.safeParse({
+      recordId: 'rec-primary-only',
+      secondaryChannel: 'linkedin',
+      model: 'openai/gpt-oss-20b',
+    }).success,
+    true,
+  );
+  assert.equal(
+    GeneratePersonalizationRequestSchema.safeParse({
+      secondaryChannel: 'linkedin',
+    }).success,
+    false,
+  );
+});

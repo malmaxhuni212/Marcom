@@ -47,6 +47,8 @@ export const users = pgTable(
     passwordHash: varchar('password_hash', { length: 255 }),
     credentialVersion: integer('credential_version').notNull().default(0),
     passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }),
+    isAdmin: boolean('is_admin').notNull().default(false),
+    canUsePaidModels: boolean('can_use_paid_models').notNull().default(false),
     status: varchar('status', { length: 24 }).notNull(),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

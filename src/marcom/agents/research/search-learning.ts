@@ -1,4 +1,10 @@
 import type { ResearchEntry } from '../../schemas/research-record';
+import {
+  GRANULAR_RATING_CALIBRATION_PROMPT,
+  getLeadRatingDefinition,
+  normalizeLeadRatingScore,
+  type LeadRatingScore,
+} from '../../research/rating-scale';
 import { normalizeDomain } from './source-preferences';
 
 export interface RatedLeadExemplar {
@@ -9,7 +15,11 @@ export interface RatedLeadExemplar {
   entityKind: 'person' | 'organisation';
   targetType: string;
   location: string | null;
-  rating: number;
+  rating: LeadRatingScore;
+  ratingLabel: string;
+  ratingWeight: number;
+  probabilityCue: string;
+  agentDirective: string;
   fitScore: number;
   reason: string;
   reviewerNote: string | null;
@@ -26,6 +36,8 @@ export interface SearchSystemRatingSummary {
   lowFitCount: number;
   qualityBand: 'excellent' | 'strong' | 'calibrating' | 'needs_refinement' | 'unrated';
   qualityLabel: string;
+  /** All rated leads (1–10) with their individual graduated weights and directives. */
+  ratedExemplars: RatedLeadExemplar[];
   positiveExemplars: RatedLeadExemplar[];
   negativeExemplars: RatedLeadExemplar[];
   learnedPositiveKeywords: string[];
@@ -103,16 +115,14 @@ const STOPWORDS = new Set([
 /**
  * Returns the validated integer rating (1..10) for a research entry, or null if unrated.
  */
-export function resolveLeadRating(entry: ResearchEntry | null | undefined): number | null {
+export function resolveLeadRating(entry: ResearchEntry | null | undefined): LeadRatingScore | null {
   if (!entry) return null;
   const raw = entry.lead_rating ?? entry.review?.rating ?? null;
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-  const rounded = Math.round(raw);
-  if (rounded < 1 || rounded > 10) return null;
-  return rounded;
+  return normalizeLeadRatingScore(raw);
 }
 
-function toExemplar(entry: ResearchEntry, rating: number): RatedLeadExemplar {
+function toExemplar(entry: ResearchEntry, rating: LeadRatingScore): RatedLeadExemplar {
+  const def = getLeadRatingDefinition(rating);
   const rec = entry.record;
   const name = (rec.identity?.name || entry.seed?.name || 'Unnamed Lead').trim();
   const primaryWebsite = rec.websites?.[0]?.url || entry.seed?.website || rec.sources?.[0]?.url || '';
@@ -143,6 +153,10 @@ function toExemplar(entry: ResearchEntry, rating: number): RatedLeadExemplar {
     targetType: rec.target_type || 'General',
     location: rec.location || rec.country || null,
     rating,
+    ratingLabel: def.label,
+    ratingWeight: def.weight,
+    probabilityCue: def.probabilityCue,
+    agentDirective: def.agentDirective,
     fitScore: rec.fit?.score ?? 50,
     reason,
     reviewerNote,
@@ -193,7 +207,7 @@ export function computeSearchSystemRatingSummary(
 ): SearchSystemRatingSummary {
   const normalizedTarget = targetType?.trim().toLowerCase() || '';
 
-  const ratedEntries: Array<{ entry: ResearchEntry; rating: number; matchesTarget: boolean }> = [];
+  const ratedEntries: Array<{ entry: ResearchEntry; rating: LeadRatingScore; matchesTarget: boolean }> = [];
   for (const entry of entries) {
     const rating = resolveLeadRating(entry);
     if (rating === null) continue;
@@ -219,6 +233,7 @@ export function computeSearchSystemRatingSummary(
       lowFitCount: 0,
       qualityBand: 'unrated',
       qualityLabel: 'Not rated yet — rate leads 1–10 to train search',
+      ratedExemplars: [],
       positiveExemplars: [],
       negativeExemplars: [],
       learnedPositiveKeywords: [],
@@ -257,7 +272,20 @@ export function computeSearchSystemRatingSummary(
     qualityLabel = 'Low Fit — Pivoting Search Criteria';
   }
 
-  // Prioritize exemplars matching the active targetType first, then by extremity of rating
+  // Preserve every rated exemplar across the full 1–10 spectrum, ordered by target match and signal weight magnitude
+  const ratedExemplars = ratedEntries
+    .slice()
+    .sort((a, b) => {
+      if (a.matchesTarget !== b.matchesTarget) return a.matchesTarget ? -1 : 1;
+      const wDiff = Math.abs(getLeadRatingDefinition(b.rating).weight) - Math.abs(getLeadRatingDefinition(a.rating).weight);
+      if (wDiff !== 0) return wDiff;
+      if (b.rating !== a.rating) return b.rating - a.rating;
+      return (b.entry.record?.fit?.score ?? 0) - (a.entry.record?.fit?.score ?? 0);
+    })
+    .slice(0, 14)
+    .map((item) => toExemplar(item.entry, item.rating));
+
+  // Prioritize exemplars matching the active targetType first, then by exact rating strength
   const positiveExemplars = ratedEntries
     .filter((item) => item.rating >= 7)
     .sort((a, b) => {
@@ -286,7 +314,7 @@ export function computeSearchSystemRatingSummary(
         ex.reviewerNote && ex.reviewerNote.toLowerCase() !== 'rejected by user'
           ? ex.reviewerNote
           : ex.reason;
-      return [roleOrOrg || ex.name, note ? `(${note.slice(0, 90)})` : '']
+      return [`[${ex.rating}/10 ${ex.ratingLabel}]`, roleOrOrg || ex.name, note ? `(${note.slice(0, 90)})` : '']
         .filter(Boolean)
         .join(' ');
     })
@@ -310,6 +338,7 @@ export function computeSearchSystemRatingSummary(
     lowFitCount,
     qualityBand,
     qualityLabel,
+    ratedExemplars,
     positiveExemplars,
     negativeExemplars,
     learnedPositiveKeywords,
@@ -319,19 +348,29 @@ export function computeSearchSystemRatingSummary(
 }
 
 /**
- * Returns additional query keywords learned from 7-10 rated leads so `buildDiscoveryQuery`
- * actively searches for more leads like the user's highest-rated leads.
+ * Returns additional query keywords learned strictly from high-priority leads (10 > 9 > 8,
+ * falling back to 7 only if no 8–10 exist). Never optimizes queries around 5–6 leads.
  */
 export function buildLearnedDiscoveryQueryTerms(
   summary: SearchSystemRatingSummary | null | undefined,
   iteration = 0,
 ): string {
   if (!summary || summary.positiveExemplars.length === 0) return '';
-  const topRoles = summary.positiveExemplars
-    .map((ex) => ex.role)
-    .filter((r): r is string => Boolean(r && r.trim().length >= 3 && r.trim().length <= 45));
-  if (topRoles.length > 0) {
-    return topRoles[iteration % topRoles.length]!;
+  // Prefer 8-10 rated leads (10 = gold standard, 9 = top-tier, 8 = high-priority) for active query steering
+  const highPriority = summary.positiveExemplars.filter((ex) => ex.rating >= 8);
+  const pool = highPriority.length > 0 ? highPriority : summary.positiveExemplars;
+
+  // Build weighted role list so 10/10 appears 3x, 9/10 appears 2x, 8/10 appears 1x
+  const weightedRoles: string[] = [];
+  for (const ex of pool) {
+    if (!ex.role || ex.role.trim().length < 3 || ex.role.trim().length > 45) continue;
+    const copies = ex.rating === 10 ? 3 : ex.rating === 9 ? 2 : 1;
+    for (let i = 0; i < copies; i += 1) {
+      weightedRoles.push(ex.role.trim());
+    }
+  }
+  if (weightedRoles.length > 0) {
+    return weightedRoles[iteration % weightedRoles.length]!;
   }
   if (summary.learnedPositiveKeywords.length > 0) {
     return summary.learnedPositiveKeywords[iteration % summary.learnedPositiveKeywords.length]!;
@@ -340,42 +379,82 @@ export function buildLearnedDiscoveryQueryTerms(
 }
 
 /**
- * Builds structured learning instructions for the Discovery LLM (`finalizeDiscovery`)
- * so it selects candidates similar to 7-10 rated leads and filters out candidates similar to 1-4 rated leads.
+ * Builds structured granular 1–10 learning instructions for the Discovery LLM (`finalizeDiscovery`).
+ * Passes every individual lead's exact numeric score (1–10), weight, probability cue, behavioral
+ * directive, and user note instead of collapsing scores into coarse buckets.
  */
 export function buildDiscoveryLearningPromptContext(
   summary: SearchSystemRatingSummary | null | undefined,
 ): {
   search_system_rating: string;
+  scale_calibration_rules: string;
+  rated_lead_signals: Array<{
+    name: string;
+    score: LeadRatingScore;
+    rating: string;
+    label: string;
+    weight: number;
+    probability_cue: string;
+    directive: string;
+    role: string | null;
+    organisation: string | null;
+    user_note: string | null;
+    context: string;
+  }>;
   find_more_like_these_high_rated_leads?: Array<{
     name: string;
+    score: LeadRatingScore;
     rating: string;
+    label: string;
+    weight: number;
+    directive: string;
     role: string | null;
     organisation: string | null;
     why_good_fit: string;
   }>;
   avoid_leads_similar_to_these_low_rated_leads?: Array<{
     name: string;
+    score: LeadRatingScore;
     rating: string;
+    label: string;
+    weight: number;
+    directive: string;
     role: string | null;
     organisation: string | null;
     why_poor_fit: string;
   }>;
-  adaptive_selection_instruction?: string;
+  adaptive_selection_instruction: string;
 } | null {
-  if (!summary || summary.ratedCount === 0) return null;
+  if (!summary || summary.ratedCount === 0 || summary.ratedExemplars.length === 0) return null;
 
   const hasPositive = summary.positiveExemplars.length > 0;
   const hasNegative = summary.negativeExemplars.length > 0;
-  if (!hasPositive && !hasNegative) return null;
 
   return {
     search_system_rating: `${summary.averageRating}/10 across ${summary.ratedCount} human-rated leads (${summary.qualityLabel})`,
+    scale_calibration_rules: GRANULAR_RATING_CALIBRATION_PROMPT,
+    rated_lead_signals: summary.ratedExemplars.slice(0, 12).map((ex) => ({
+      name: ex.name,
+      score: ex.rating,
+      rating: `${ex.rating}/10`,
+      label: ex.ratingLabel,
+      weight: ex.ratingWeight,
+      probability_cue: ex.probabilityCue,
+      directive: ex.agentDirective,
+      role: ex.role,
+      organisation: ex.organisation,
+      user_note: ex.reviewerNote,
+      context: ex.reason,
+    })),
     ...(hasPositive
       ? {
           find_more_like_these_high_rated_leads: summary.positiveExemplars.slice(0, 5).map((ex) => ({
             name: ex.name,
+            score: ex.rating,
             rating: `${ex.rating}/10`,
+            label: ex.ratingLabel,
+            weight: ex.ratingWeight,
+            directive: ex.agentDirective,
             role: ex.role,
             organisation: ex.organisation,
             why_good_fit: ex.reason,
@@ -386,29 +465,25 @@ export function buildDiscoveryLearningPromptContext(
       ? {
           avoid_leads_similar_to_these_low_rated_leads: summary.negativeExemplars.slice(0, 5).map((ex) => ({
             name: ex.name,
+            score: ex.rating,
             rating: `${ex.rating}/10`,
+            label: ex.ratingLabel,
+            weight: ex.ratingWeight,
+            directive: ex.agentDirective,
             role: ex.role,
             organisation: ex.organisation,
             why_poor_fit: ex.reason,
           })),
         }
       : {}),
-    adaptive_selection_instruction: [
-      hasPositive
-        ? 'PRIORITIZE extracting candidates from the search results whose role, seniority, niche, and organisation profile closely resemble the high-rated (7-10/10) leads above.'
-        : '',
-      hasNegative
-        ? 'STRICTLY AVOID extracting candidates from the search results whose profile, role, or organisation type is similar to the low-rated (1-4/10) leads above.'
-        : '',
-    ]
-      .filter(Boolean)
-      .join(' '),
+    adaptive_selection_instruction:
+      'Apply EVERY lead rating individually using its exact 1–10 score, weight, and directive. Treat each step as a distinct probability/priority shift: 1/10 is a strict hard ban, 2/10 is ~95% skip, 3/10 is ~90% skip (rare viable exceptions allowed), 4/10 is ~70–75% skip, 5/10 is filler only, 6/10 is baseline acceptable, 7/10 is favored over 5–6, 8/10 actively guides sourcing, 9/10 is heavily weighted, and 10/10 is the gold-standard benchmark prioritized above all else.',
   };
 }
 
 /**
- * Builds a prompt block for the Research Agent (`buildUserPrompt` in `agent.ts`)
- * so the model calibrates fit scoring and relevance assessment based on the user's 1-10 lead ratings.
+ * Builds a granular 1–10 prompt block for the Research Agent (`buildUserPrompt` in `agent.ts`)
+ * passing each rated lead's exact numeric score, label, weight, behavioral directive, and notes.
  */
 export function buildResearchAgentLearningPromptBlock(
   entries: ResearchEntry[] | undefined,
@@ -416,30 +491,29 @@ export function buildResearchAgentLearningPromptBlock(
 ): string | null {
   if (!entries || entries.length === 0) return null;
   const summary = computeSearchSystemRatingSummary(entries, targetType);
-  if (summary.ratedCount === 0) return null;
+  if (summary.ratedCount === 0 || summary.ratedExemplars.length === 0) return null;
+
+  const sortedByScoreDesc = [...summary.ratedExemplars]
+    .sort((a, b) => b.rating - a.rating)
+    .slice(0, 10);
 
   const lines: string[] = [
     `HUMAN SEARCH RATING FEEDBACK (MARCOM Search Score: ${summary.averageRating}/10 from ${summary.ratedCount} rated leads):`,
+    GRANULAR_RATING_CALIBRATION_PROMPT,
+    'INDIVIDUAL RATED LEAD BENCHMARKS (Apply each lead’s exact 1–10 score and directive when computing fit_score and fit_rationale — never collapse distinct scores):',
   ];
 
-  if (summary.positiveExemplars.length > 0) {
-    lines.push('HIGH-RATED LEADS (7-10/10 — User wants MORE leads like these; score similar profiles higher on fit_score):');
-    for (const ex of summary.positiveExemplars.slice(0, 4)) {
-      const meta = [ex.role, ex.organisation].filter(Boolean).join(' @ ');
-      lines.push(
-        `- [${ex.rating}/10] ${ex.name}${meta ? ` (${meta})` : ''}: ${ex.reason.slice(0, 160)}`,
-      );
-    }
-  }
-
-  if (summary.negativeExemplars.length > 0) {
-    lines.push('LOW-RATED LEADS (1-4/10 — User wants to AVOID leads like these; penalize similar profiles on fit_score and flag in fit_rationale):');
-    for (const ex of summary.negativeExemplars.slice(0, 4)) {
-      const meta = [ex.role, ex.organisation].filter(Boolean).join(' @ ');
-      lines.push(
-        `- [${ex.rating}/10] ${ex.name}${meta ? ` (${meta})` : ''}: ${ex.reason.slice(0, 160)}`,
-      );
-    }
+  for (const ex of sortedByScoreDesc) {
+    const meta = [ex.role, ex.organisation].filter(Boolean).join(' @ ');
+    const notePart =
+      ex.reviewerNote && ex.reviewerNote.toLowerCase() !== 'rejected by user'
+        ? ` | User note: "${ex.reviewerNote.slice(0, 140)}"`
+        : ex.reason
+          ? ` | Context: ${ex.reason.slice(0, 140)}`
+          : '';
+    lines.push(
+      `- [${ex.rating}/10] ${ex.name}${meta ? ` (${meta})` : ''} — ${ex.ratingLabel} (weight ${ex.ratingWeight >= 0 ? '+' : ''}${ex.ratingWeight.toFixed(2)}, ${ex.probabilityCue}): ${ex.agentDirective}${notePart}`,
+    );
   }
 
   return lines.join('\n');

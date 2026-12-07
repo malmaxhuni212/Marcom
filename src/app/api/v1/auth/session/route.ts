@@ -20,6 +20,7 @@ import {
   validateSession,
   verifySessionCsrfToken,
 } from '@/auth/session';
+import { resolveUserAiEntitlement } from '@/marcom/ai/tier';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -145,6 +146,10 @@ export async function POST(request: Request): Promise<NextResponse> {
       credentialVersion: authentication.credentialVersion,
       authSecret: configuration.authSecret,
     });
+    const entitlement = await resolveUserAiEntitlement({
+      isGuest: false,
+      actor: authentication.actor,
+    });
     const responseBody: SessionResponse = {
       authenticated: true,
       displayName: session.displayName,
@@ -157,6 +162,8 @@ export async function POST(request: Request): Promise<NextResponse> {
         ? { workspaceKind: authentication.actor.workspaceKind }
         : {}),
       ...(authentication.actor.role ? { role: authentication.actor.role } : {}),
+      isAdmin: entitlement.isAdmin,
+      canUsePaidModels: entitlement.canUsePaidModels,
     };
     const response = NextResponse.json(responseBody, {
       status: 201,
@@ -191,6 +198,10 @@ export async function GET(request: Request): Promise<NextResponse> {
       });
     }
 
+    const entitlement = await resolveUserAiEntitlement({
+      isGuest: false,
+      actor: session.actor,
+    });
     const responseBody: SessionResponse = {
       authenticated: true,
       displayName: session.displayName,
@@ -199,6 +210,8 @@ export async function GET(request: Request): Promise<NextResponse> {
       ...(session.actor.workspaceName ? { workspaceName: session.actor.workspaceName } : {}),
       ...(session.actor.workspaceKind ? { workspaceKind: session.actor.workspaceKind } : {}),
       ...(session.actor.role ? { role: session.actor.role } : {}),
+      isAdmin: entitlement.isAdmin,
+      canUsePaidModels: entitlement.canUsePaidModels,
     };
     return NextResponse.json(responseBody, {
       headers: { 'Cache-Control': 'no-store' },

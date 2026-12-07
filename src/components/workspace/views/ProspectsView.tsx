@@ -22,6 +22,7 @@ import {
   type LeadPersonalizationDepth,
   type LeadPersonalizationSettings,
   type LeadTone,
+  type OutreachPlatformChannel,
   type PersonalizationEntry,
   type PersonalizationSettings,
 } from '@/marcom/schemas/personalization';
@@ -44,6 +45,11 @@ import {
   computeSearchSystemRatingSummary,
   resolveLeadRating,
 } from '@/marcom/agents/research/search-learning';
+import {
+  getLeadRatingDefinition,
+  LEAD_RATING_SCALE,
+  LEAD_RATING_SCORES,
+} from '@/marcom/research/rating-scale';
 import {
   computeProjectSyncFingerprint,
   computeProjectSyncSnapshot,
@@ -2741,6 +2747,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                               {(() => {
                                 const leadRating = resolveLeadRating(entry);
                                 if (leadRating !== null) {
+                                  const def = getLeadRatingDefinition(leadRating);
                                   const isHigh = leadRating >= 7;
                                   const isLow = leadRating <= 4;
                                   return (
@@ -2752,7 +2759,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                           targetStatus: resolveLeadStatus(entry, sentIds),
                                         })
                                       }
-                                      title={`Rated ${leadRating}/10 (${isHigh ? 'AI finds more like this' : isLow ? 'AI avoids similar leads' : 'Moderate fit'}) — click to update rating`}
+                                      title={`${leadRating}/10 — ${def.label} (${def.probabilityCue}): ${def.uiDescription} Click to update.`}
                                       className={`inline-flex h-[26px] items-center gap-1 rounded-full border px-2 text-[11px] font-bold transition ${
                                         isHigh
                                           ? 'border-[#2F6B4B] bg-[#10261B] text-[#8EE6B6] hover:bg-[#153324]'
@@ -2761,7 +2768,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                             : 'border-[#4A3B17] bg-[#261E0E] text-[#F2C36B] hover:bg-[#332813]'
                                       }`}
                                     >
-                                      ★ {leadRating}/10
+                                      ★ {leadRating}/10 · {def.shortLabel}
                                     </button>
                                   );
                                 }
@@ -3106,6 +3113,7 @@ function ProspectDetailPanel({
   const [note, setNote] = useState(entry.review?.note ?? '');
   const [noteSaved, setNoteSaved] = useState(Boolean(entry.review?.note));
   const [saving, setSaving] = useState(false);
+  const [hoveredInlineRating, setHoveredInlineRating] = useState<number | null>(null);
   const [approvingDraft, setApprovingDraft] = useState(false);
   const [savingDraftEdit, setSavingDraftEdit] = useState(false);
   const [editingDraft, setEditingDraft] = useState(false);
@@ -3267,11 +3275,43 @@ function ProspectDetailPanel({
 
   const [activeChannel, setActiveChannel] = useState<DraftChannel>(defaultDraftChannel);
   const [subjectIdx, setSubjectIdx] = useState(0);
+  const [secondaryPickerOpen, setSecondaryPickerOpen] = useState(false);
+  const [generatingSecondaryPlatform, setGeneratingSecondaryPlatform] =
+    useState<OutreachPlatformChannel | null>(null);
   const [draftEdits, setDraftEdits] = useState({
     email: draft?.copy?.email_body ?? '',
     linkedin: draft?.copy?.linkedin_message ?? '',
     follow_up: draft?.copy?.follow_up_body ?? '',
   });
+
+  const generateSecondaryPlatformDraft = async (targetPlatform: OutreachPlatformChannel) => {
+    if (!draft || generatingSecondaryPlatform) return;
+    setGeneratingSecondaryPlatform(targetPlatform);
+    setSecondaryPickerOpen(false);
+    setError(null);
+    try {
+      const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recordId: entry.record.record_id,
+          secondaryChannel: targetPlatform,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      const updated = (data.item ?? data.entry) as PersonalizationEntry | undefined;
+      if (!response.ok || !updated) {
+        throw new Error(data.error || `Could not generate a ${CHANNEL_LABEL[targetPlatform]} draft.`);
+      }
+      onDraftUpdated(updated);
+      setActiveChannel(targetPlatform);
+      setEditingDraft(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setGeneratingSecondaryPlatform(null);
+    }
+  };
 
   useEffect(() => {
     setDraftEdits({
@@ -3552,20 +3592,46 @@ function ProspectDetailPanel({
     },
   ];
 
-  const uniqueExtraSocialTabs = contacts.extraSocials.filter(
-    (social, idx, arr) => arr.findIndex((item) => item.platform === social.platform) === idx,
-  );
-  const channelTabs: Array<{ id: DraftChannel; dot: string }> = [
-    { id: 'email', dot: contacts.email ? '#5BD69A' : '#F2C36B' },
-    { id: 'linkedin', dot: contacts.linkedin ? '#5BD69A' : '#F2C36B' },
-    ...uniqueExtraSocialTabs.map((social) => ({
-      id: social.platform as DraftChannel,
-      dot: '#5BD69A',
-    })),
-    { id: 'whatsapp', dot: contacts.phone ? '#5BD69A' : '#F2C36B' },
-    { id: 'website_form', dot: contacts.contactForm || contacts.website ? '#5BD69A' : '#F2C36B' },
-    { id: 'follow_up', dot: contacts.email ? '#8A909C' : '#F2C36B' },
-  ];
+  const primaryDraftCh: DraftChannel = draft
+    ? primaryChannel(draft, entry)
+    : contacts.email
+      ? 'email'
+      : contacts.contactForm
+        ? 'contact_form'
+        : contacts.linkedin
+          ? 'linkedin'
+          : contacts.extraSocials[0]?.platform ?? (contacts.website ? 'contact_form' : 'email');
+
+  const dotForInlineChannel = (ch: DraftChannel): string => {
+    if (ch === 'email' || ch === 'follow_up') return contacts.email ? '#5BD69A' : '#F2C36B';
+    if (ch === 'linkedin') return contacts.linkedin ? '#5BD69A' : '#F2C36B';
+    if (ch === 'whatsapp') return contacts.phone ? '#5BD69A' : '#F2C36B';
+    if (ch === 'contact_form' || ch === 'website_form') return contacts.contactForm || contacts.website ? '#5BD69A' : '#F2C36B';
+    return contacts.extraSocials.some((s) => s.platform === ch) ? '#5BD69A' : '#F2C36B';
+  };
+
+  const generatedInlineChannels: DraftChannel[] = (() => {
+    const ordered: DraftChannel[] = [primaryDraftCh];
+    if (draft?.channel_drafts) {
+      for (const chKey of Object.keys(draft.channel_drafts) as OutreachPlatformChannel[]) {
+        if (draft.channel_drafts[chKey]?.body && !ordered.includes(chKey)) {
+          ordered.push(chKey);
+        }
+      }
+    }
+    return ordered;
+  })();
+
+  const channelTabs: Array<{ id: DraftChannel; dot: string; isPrimary: boolean }> =
+    generatedInlineChannels.map((id) => ({
+      id,
+      dot: dotForInlineChannel(id),
+      isPrimary: id === primaryDraftCh,
+    }));
+
+  const secondaryPlatformOptions: OutreachPlatformChannel[] = (
+    ['email', 'linkedin', 'instagram', 'x', 'contact_form', 'whatsapp', 'facebook'] as OutreachPlatformChannel[]
+  ).filter((p) => !generatedInlineChannels.includes(p));
 
   const watchoutToneStyles: Record<LeadWatchout['tone'], { badgeBg: string; badgeFg: string; border: string }> = {
     amber: { badgeBg: '#3A2F17', badgeFg: '#F2C36B', border: 'border-[#4A3B17]' },
@@ -4172,32 +4238,38 @@ function ProspectDetailPanel({
                 Rate Lead &amp; MARCOM Search Quality (1–10)
               </span>
             </div>
-            {currentLeadRating !== null ? (
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
-                  currentLeadRating >= 7
-                    ? 'border-[#2F6B4B] bg-[#10261B] text-[#8EE6B6]'
-                    : currentLeadRating <= 4
-                      ? 'border-[#5A2D29] bg-[#2A1715] text-[#F7B1AA]'
-                      : 'border-[#4A3B17] bg-[#261E0E] text-[#F2C36B]'
-                }`}
-              >
-                ★ Rated {currentLeadRating}/10 ·{' '}
-                {currentLeadRating >= 7
-                  ? 'AI will find more like this'
-                  : currentLeadRating <= 4
-                    ? 'AI will avoid similar leads'
-                    : 'Moderate fit'}
-              </span>
-            ) : (
-              <span className="text-xs text-[#9B97B8]">
-                Rate before marking Sent, Rejected or Engaged
-              </span>
-            )}
+            {(() => {
+              const previewScore = hoveredInlineRating ?? currentLeadRating;
+              if (previewScore !== null) {
+                const def = getLeadRatingDefinition(previewScore);
+                return (
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                      previewScore >= 7
+                        ? 'border-[#2F6B4B] bg-[#10261B] text-[#8EE6B6]'
+                        : previewScore <= 4
+                          ? 'border-[#5A2D29] bg-[#2A1715] text-[#F7B1AA]'
+                          : 'border-[#4A3B17] bg-[#261E0E] text-[#F2C36B]'
+                    }`}
+                  >
+                    ★ {previewScore}/10 · {def.label} ({def.probabilityCue})
+                  </span>
+                );
+              }
+              return (
+                <span className="text-xs text-[#9B97B8]">
+                  Hover any number 1–10 to see its exact AI search weight
+                </span>
+              );
+            })()}
           </div>
 
-          <div className="grid grid-cols-10 gap-1.5">
-            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
+          <div
+            className="grid grid-cols-10 gap-1.5"
+            onMouseLeave={() => setHoveredInlineRating(null)}
+          >
+            {LEAD_RATING_SCORES.map((num) => {
+              const def = LEAD_RATING_SCALE[num];
               const active = currentLeadRating === num;
               const isHigh = num >= 7;
               const isLow = num <= 4;
@@ -4207,6 +4279,10 @@ function ProspectDetailPanel({
                   type="button"
                   disabled={saving}
                   aria-pressed={active}
+                  title={`${num}/10 — ${def.label} (${def.probabilityCue}): ${def.uiDescription}`}
+                  onMouseEnter={() => setHoveredInlineRating(num)}
+                  onFocus={() => setHoveredInlineRating(num)}
+                  onBlur={() => setHoveredInlineRating(null)}
                   onClick={() => onRateLead?.(num, note.trim() || undefined)}
                   className={`flex h-9 items-center justify-center rounded-lg border text-xs font-bold transition ${
                     active
@@ -4227,11 +4303,27 @@ function ProspectDetailPanel({
               );
             })}
           </div>
-          <div className="flex items-center justify-between text-[11px] text-[#8A909C]">
-            <span>1–4: Poor fit (avoid similar leads)</span>
-            <span>5–6: Neutral</span>
-            <span>7–10: Great lead (find more like this)</span>
-          </div>
+          {(() => {
+            const detailScore = hoveredInlineRating ?? currentLeadRating;
+            if (detailScore !== null) {
+              const def = getLeadRatingDefinition(detailScore);
+              return (
+                <div className="rounded-lg border border-[#25233D] bg-[#10101B] px-3 py-2 text-[11px] leading-relaxed text-[#C9CDD4]">
+                  <strong className="text-[#F1F2F4]">
+                    {def.score}/10 — {def.label}:
+                  </strong>{' '}
+                  {def.uiDescription}
+                </div>
+              );
+            }
+            return (
+              <div className="flex items-center justify-between text-[11px] text-[#8A909C]">
+                <span>1: Hard Exclude · 3: Soft Exclude</span>
+                <span>5: Borderline · 6: Baseline</span>
+                <span>8: High-Priority · 10: Ideal</span>
+              </div>
+            );
+          })()}
         </section>
 
         {/* When configuring personalization (or before draft exists), place Personalization Settings right at the top */}
@@ -4453,31 +4545,95 @@ function ProspectDetailPanel({
                 )}
               </div>
 
-              {/* Channel switcher pills right inside the panel */}
-              <div role="tablist" aria-label="Outreach channels" className="flex flex-wrap gap-1.5">
-                {channelTabs.map((item) => {
-                  const on = item.id === activeChannel;
-                  return (
+              {/* Primary Draft + On-Demand Secondary Platform Switcher */}
+              <div className="flex flex-col gap-2">
+                <div role="tablist" aria-label="Outreach channels" className="flex flex-wrap items-center gap-1.5">
+                  {channelTabs.map((item) => {
+                    const on = item.id === activeChannel;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={on}
+                        onClick={() => {
+                          setActiveChannel(item.id);
+                          setEditingDraft(false);
+                        }}
+                        className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition ${
+                          on
+                            ? 'border-[#5ED3DF] bg-[#F1F2F4] text-[#0E1014]'
+                            : 'border-[#2A2F39] bg-[#12151A] text-[#C9CDD4] hover:border-[#3A3F4A] hover:text-[#F1F2F4]'
+                        }`}
+                      >
+                        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{ background: item.dot }} />
+                        {CHANNEL_LABEL[item.id]}
+                        {item.isPrimary && (
+                          <span
+                            className={`rounded-full px-1.5 py-px text-[9px] font-bold uppercase ${
+                              on ? 'bg-[#0E1014]/15 text-[#0E1014]' : 'bg-[#12313A] text-[#9BE6EE]'
+                            }`}
+                          >
+                            Primary
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  {secondaryPlatformOptions.length > 0 && (
                     <button
-                      key={item.id}
                       type="button"
-                      role="tab"
-                      aria-selected={on}
-                      onClick={() => {
-                        setActiveChannel(item.id);
-                        setEditingDraft(false);
-                      }}
-                      className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 text-xs font-semibold transition ${
-                        on
-                          ? 'border-[#5ED3DF] bg-[#F1F2F4] text-[#0E1014]'
-                          : 'border-[#2A2F39] bg-[#12151A] text-[#C9CDD4] hover:border-[#3A3F4A] hover:text-[#F1F2F4]'
-                      }`}
+                      disabled={Boolean(generatingSecondaryPlatform)}
+                      onClick={() => setSecondaryPickerOpen((open) => !open)}
+                      className="inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full border border-dashed border-[#3A4352] bg-[#12151A] px-3 text-xs font-semibold text-[#9BE6EE] transition hover:border-[#5ED3DF] hover:bg-[#15252D] disabled:opacity-60"
                     >
-                      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full" style={{ background: item.dot }} />
-                      {CHANNEL_LABEL[item.id]}
+                      {generatingSecondaryPlatform ? (
+                        <>Drafting {CHANNEL_LABEL[generatingSecondaryPlatform]}…</>
+                      ) : (
+                        <>
+                          <Icon name="plus" size={12} /> Generate for another platform
+                        </>
+                      )}
                     </button>
-                  );
-                })}
+                  )}
+                </div>
+
+                {secondaryPickerOpen && secondaryPlatformOptions.length > 0 && (
+                  <div className="flex flex-col gap-2 rounded-xl border border-[#2E6B75]/60 bg-[#11191E] p-3">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[#C9CDD4]">
+                      <span>Generate a tailored secondary draft for another platform:</span>
+                      <button
+                        type="button"
+                        onClick={() => setSecondaryPickerOpen(false)}
+                        className="border-0 bg-transparent text-[11px] text-[#8A909C] hover:text-[#F1F2F4]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {secondaryPlatformOptions.map((platform) => {
+                        const hasRoute = dotForInlineChannel(platform) === '#5BD69A';
+                        return (
+                          <button
+                            key={platform}
+                            type="button"
+                            disabled={Boolean(generatingSecondaryPlatform)}
+                            onClick={() => void generateSecondaryPlatformDraft(platform)}
+                            className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[#2A2F39] bg-[#171A20] px-2.5 text-[11px] font-semibold text-[#F1F2F4] transition hover:border-[#5ED3DF] hover:bg-[#1E242D]"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ background: hasRoute ? '#5BD69A' : '#8A909C' }}
+                            />
+                            {CHANNEL_LABEL[platform]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Profile Link Card (for LinkedIn & Extra Social Tabs) */}
@@ -4525,8 +4681,11 @@ function ProspectDetailPanel({
                 </div>
               )}
 
-              {/* Full Subject Line Card (for Email / Website form / Follow-up) */}
-              {(activeChannel === 'email' || activeChannel === 'website_form' || activeChannel === 'follow_up') && (
+              {/* Full Subject Line Card (for Email / Contact form / Website form / Follow-up) */}
+              {(activeChannel === 'email' ||
+                activeChannel === 'contact_form' ||
+                activeChannel === 'website_form' ||
+                activeChannel === 'follow_up') && (
                 <div className="flex flex-col gap-2 rounded-xl border border-[#252A34] bg-[#111419] px-3.5 py-3">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -5669,6 +5828,7 @@ function LeadRatingTransitionDialog({
           ? 8
           : 7);
   const [selectedRating, setSelectedRating] = useState<number>(defaultSuggested);
+  const [hoveredRating, setHoveredRating] = useState<number | null>(null);
   const [note, setNote] = useState<string>(
     entry.review?.note && entry.review.note !== 'Rejected by user' ? entry.review.note : '',
   );
@@ -5677,13 +5837,8 @@ function LeadRatingTransitionDialog({
   const leadName = prospectName(entry);
   const isStatusTransition = targetStatus !== currentStatus;
   const targetCfg = LEAD_STATUS_CONFIG[targetStatus];
-
-  const ratingOutcomeText =
-    selectedRating >= 7
-      ? 'High-Fit Lead (7–10): MARCOM Search & AI models will actively search for more leads like this on future runs.'
-      : selectedRating <= 4
-        ? 'Low-Fit Lead (1–4): MARCOM Search & AI models will avoid leads with a similar profile or role on future runs.'
-        : 'Moderate-Fit Lead (5–6): Recorded as neutral baseline feedback for MARCOM Search.';
+  const activeScore = hoveredRating ?? selectedRating;
+  const activeDef = getLeadRatingDefinition(activeScore);
 
   return (
     <Dialog
@@ -5727,22 +5882,27 @@ function LeadRatingTransitionDialog({
         {/* 1-10 Selector Grid */}
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between text-xs font-semibold text-[#D5D8DE]">
-            <span>Your Rating (1 = Poor lead · 10 = Ideal lead)</span>
+            <span>Your Rating (hover any score 1–10 for its exact effect)</span>
             <span
               className={
-                selectedRating >= 7
+                activeScore >= 7
                   ? 'text-[#8EE6B6]'
-                  : selectedRating <= 4
+                  : activeScore <= 4
                     ? 'text-[#F7B1AA]'
                     : 'text-[#F2C36B]'
               }
             >
-              Selected: {selectedRating} / 10
+              {hoveredRating !== null ? 'Preview: ' : 'Selected: '}
+              {activeScore}/10 · {activeDef.shortLabel}
             </span>
           </div>
 
-          <div className="grid grid-cols-10 gap-1.5">
-            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
+          <div
+            className="grid grid-cols-10 gap-1.5"
+            onMouseLeave={() => setHoveredRating(null)}
+          >
+            {LEAD_RATING_SCORES.map((num) => {
+              const def = LEAD_RATING_SCALE[num];
               const active = selectedRating === num;
               const isHigh = num >= 7;
               const isLow = num <= 4;
@@ -5751,6 +5911,10 @@ function LeadRatingTransitionDialog({
                   key={num}
                   type="button"
                   aria-pressed={active}
+                  title={`${num}/10 — ${def.label} (${def.probabilityCue}): ${def.uiDescription}`}
+                  onMouseEnter={() => setHoveredRating(num)}
+                  onFocus={() => setHoveredRating(num)}
+                  onBlur={() => setHoveredRating(null)}
                   onClick={() => setSelectedRating(num)}
                   className={`flex h-10 items-center justify-center rounded-xl border text-sm font-bold transition ${
                     active
@@ -5772,23 +5936,29 @@ function LeadRatingTransitionDialog({
             })}
           </div>
           <div className="flex items-center justify-between text-[11px] text-[#8A909C]">
-            <span>1–4: Avoid similar leads</span>
-            <span>5–6: Neutral</span>
-            <span>7–10: Find more like this</span>
+            <span>1: Hard Exclude · 3: Soft Exclude</span>
+            <span>5: Borderline · 6: Baseline</span>
+            <span>8: High-Priority · 10: Ideal</span>
           </div>
         </div>
 
-        {/* How MARCOM Search learns from this score */}
+        {/* How MARCOM Search learns from this exact score (1–10) */}
         <div
-          className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
-            selectedRating >= 7
+          className={`flex flex-col gap-1 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+            activeScore >= 7
               ? 'border-[#1F4A33] bg-[#10261B] text-[#B7D9C6]'
-              : selectedRating <= 4
+              : activeScore <= 4
                 ? 'border-[#5A2D29] bg-[#2A1715] text-[#F7B1AA]'
                 : 'border-[#4A3B17] bg-[#1F1A10] text-[#E5D3A8]'
           }`}
         >
-          {ratingOutcomeText}
+          <div className="flex items-center justify-between gap-2 font-semibold">
+            <span>
+              {activeDef.score}/10 — {activeDef.label}
+            </span>
+            <span className="text-[11px] opacity-85">{activeDef.probabilityCue}</span>
+          </div>
+          <span>{activeDef.uiDescription}</span>
         </div>
 
         {/* Optional feedback note */}

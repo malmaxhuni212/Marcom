@@ -13,6 +13,7 @@ import {
   type SearchConfiguration,
 } from '../search/registry';
 import { FallbackLLMProvider, FallbackSearchProvider } from './fallback-providers';
+import { findModelDefinition, type ModelRegistryEntry } from './model-registry';
 import type { AiTier } from './tier';
 
 type EnvMap = Record<string, string | undefined>;
@@ -64,33 +65,71 @@ function readNumericLimit(raw: string | undefined, fallback: number, min: number
   return Math.min(max, Math.max(min, Math.floor(n)));
 }
 
+function buildRequestedProvider(
+  requestedModel: string | ModelRegistryEntry | null | undefined,
+  tier: AiTier,
+  env: EnvMap,
+  groqOptions?: { pool?: 'research' | 'personalization'; onWait?: (seconds: number) => void },
+): LLMProvider | null {
+  const entry =
+    typeof requestedModel === 'string'
+      ? findModelDefinition(requestedModel)
+      : requestedModel ?? null;
+  if (!entry) return null;
+  // Defense in depth: never instantiate a paid provider for a free-tier caller
+  if (entry.tier === 'paid' && tier !== 'paid') return null;
+
+  if (entry.provider === 'groq') {
+    return new GroqProvider({
+      model: entry.id,
+      pool: groqOptions?.pool,
+      onWait: groqOptions?.onWait,
+    });
+  }
+  if (entry.provider === 'gemini') {
+    return buildGeminiProvider(env, entry.id);
+  }
+  if (entry.provider === 'openai') {
+    return buildOpenAIProvider(env, entry.id);
+  }
+  return null;
+}
+
 /**
  * Brief Analyzer & Campaign Intake Prefill:
- * - paid: Gemini (with silent fallback to free Groq)
- * - free: Groq
+ * - paid: Gemini (or explicitly requested paid/free model, with silent fallback to free Groq)
+ * - free: Groq (only free models allowed)
  */
 export function resolveBriefAnalyzerProvider(
   tier: AiTier,
-  options?: { env?: EnvMap },
+  options?: { env?: EnvMap; requestedModel?: string | ModelRegistryEntry | null },
 ): LLMProvider {
   const env = options?.env ?? process.env;
-  const freeFactory = () => new GroqProvider();
+  const requestedFree =
+    options?.requestedModel && tier === 'free'
+      ? buildRequestedProvider(options.requestedModel, 'free', env)
+      : null;
+  const freeFactory = () => requestedFree ?? new GroqProvider();
 
   if (tier === 'paid') {
-    const gemini = buildGeminiProvider(env, env.PAID_GEMINI_BRIEF_MODEL);
-    if (gemini) {
+    const requestedPrimary = buildRequestedProvider(options?.requestedModel, 'paid', env);
+    if (requestedPrimary && requestedPrimary.name === 'groq') {
+      return requestedPrimary;
+    }
+    const primary = requestedPrimary ?? buildGeminiProvider(env, env.PAID_GEMINI_BRIEF_MODEL);
+    if (primary) {
       console.info(
         JSON.stringify({
           event: 'ai.provider_selected',
           tier,
           task: 'brief_analysis',
-          provider: gemini.name,
-          model: gemini.model,
+          provider: primary.name,
+          model: primary.model,
         }),
       );
       return new FallbackLLMProvider({
         task: 'brief_analysis',
-        primary: gemini,
+        primary,
         fallbackFactory: freeFactory,
       });
     }
@@ -120,14 +159,27 @@ export function resolveResearchProviders(
     onWait?: (seconds: number) => void;
     searchConfig?: SearchConfiguration;
     env?: EnvMap;
+    requestedModel?: string | ModelRegistryEntry | null;
   },
 ): { llmProvider: LLMProvider; searchProvider: SearchProvider } {
   const env = options?.env ?? process.env;
 
+  const requestedFreeModel =
+    options?.requestedModel && tier === 'free'
+      ? findModelDefinition(
+          typeof options.requestedModel === 'string'
+            ? options.requestedModel
+            : options.requestedModel.id,
+        )
+      : null;
+
   let sharedFreeGroq: GroqProvider | null = null;
   const getFreeGroq = () => {
     if (!sharedFreeGroq) {
-      sharedFreeGroq = new GroqProvider({ onWait: options?.onWait });
+      sharedFreeGroq = new GroqProvider({
+        model: requestedFreeModel?.tier === 'free' ? requestedFreeModel.id : undefined,
+        onWait: options?.onWait,
+      });
     }
     return sharedFreeGroq;
   };
@@ -137,14 +189,24 @@ export function resolveResearchProviders(
   };
 
   if (tier === 'paid') {
-    const gemini = buildGeminiProvider(env, env.PAID_GEMINI_RESEARCH_MODEL);
-    const llmProvider: LLMProvider = gemini
-      ? new FallbackLLMProvider({
-          task: 'research_llm',
-          primary: gemini,
-          fallbackFactory: getFreeGroq,
-        })
-      : getFreeGroq();
+    const requestedPrimary = buildRequestedProvider(options?.requestedModel, 'paid', env, {
+      onWait: options?.onWait,
+    });
+    const gemini =
+      requestedPrimary && requestedPrimary.name !== 'groq'
+        ? requestedPrimary
+        : requestedPrimary?.name === 'groq'
+          ? null
+          : buildGeminiProvider(env, env.PAID_GEMINI_RESEARCH_MODEL);
+    const llmProvider: LLMProvider = requestedPrimary?.name === 'groq'
+      ? requestedPrimary
+      : gemini
+        ? new FallbackLLMProvider({
+            task: 'research_llm',
+            primary: gemini,
+            fallbackFactory: getFreeGroq,
+          })
+        : getFreeGroq();
 
     const rawSearchProvider = trimKey(env.SEARCH_PROVIDER).toLowerCase();
     const isFakeSearch = options?.searchConfig?.SEARCH_PROVIDER === 'fake' || rawSearchProvider === 'fake';
@@ -209,18 +271,34 @@ export function resolvePersonalizationProviders(
   options?: {
     strategistModel?: string;
     writerModel?: string;
+    requestedModel?: string | ModelRegistryEntry | null;
     env?: EnvMap;
   },
 ): { strategistProvider: LLMProvider; writerProvider: LLMProvider } {
   const env = options?.env ?? process.env;
+  const requestedDef =
+    typeof options?.requestedModel === 'string'
+      ? findModelDefinition(options.requestedModel)
+      : options?.requestedModel ?? null;
+
+  const freeModelOverride = requestedDef?.tier === 'free' ? requestedDef.id : undefined;
   const freeStrategistFactory = () =>
-    new GroqProvider({ model: options?.strategistModel, pool: 'personalization' });
+    new GroqProvider({ model: options?.strategistModel ?? freeModelOverride, pool: 'personalization' });
   const freeWriterFactory = () =>
-    new GroqProvider({ model: options?.writerModel, pool: 'personalization' });
+    new GroqProvider({ model: options?.writerModel ?? freeModelOverride, pool: 'personalization' });
 
   if (tier === 'paid') {
+    if (requestedDef?.tier === 'free') {
+      const strategistProvider = freeStrategistFactory();
+      const writerProvider = freeWriterFactory();
+      return { strategistProvider, writerProvider };
+    }
     const geminiStrategist = buildGeminiProvider(env, env.PAID_GEMINI_STRATEGIST_MODEL);
-    const openAIWriter = buildOpenAIProvider(env, env.PAID_OPENAI_MODEL);
+    const requestedWriter =
+      requestedDef && requestedDef.tier === 'paid' && requestedDef.provider !== 'perplexity'
+        ? buildRequestedProvider(requestedDef, 'paid', env, { pool: 'personalization' })
+        : null;
+    const openAIWriter = requestedWriter ?? buildOpenAIProvider(env, env.PAID_OPENAI_MODEL);
 
     const strategistProvider: LLMProvider = geminiStrategist
       ? new FallbackLLMProvider({

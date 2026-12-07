@@ -355,12 +355,18 @@ export type DraftChannel =
   | 'email'
   | 'linkedin'
   | 'whatsapp'
+  | 'contact_form'
   | 'website_form'
   | 'follow_up'
   | ExtraSocialPlatform;
 
 export function isShortSocialChannel(channel: DraftChannel): boolean {
-  return channel !== 'email' && channel !== 'website_form' && channel !== 'follow_up';
+  return (
+    channel !== 'email' &&
+    channel !== 'contact_form' &&
+    channel !== 'website_form' &&
+    channel !== 'follow_up'
+  );
 }
 
 export function isSocialProfileChannel(channel: DraftChannel): boolean {
@@ -435,13 +441,23 @@ export function targetForChannel(targets: DraftTargets, channel: DraftChannel): 
   if (channel === 'email' || channel === 'follow_up') return targets.email;
   if (channel === 'linkedin') return targets.linkedin;
   if (channel === 'whatsapp') return targets.phone;
-  if (channel === 'website_form') return targets.website;
+  if (channel === 'contact_form' || channel === 'website_form') return targets.website;
   return targets.extraSocials.find((s) => s.platform === channel)?.url ?? null;
 }
 
-/** The primary channel MARCOM recommends for this draft, matched against discovered contact routes. */
+/**
+ * The single primary contact channel for this lead:
+ * 1. Uses the stored `primary_channel` if present.
+ * 2. Defaults to 'email' whenever an email address is available.
+ * 3. Otherwise selects the single best available contact channel (contact_form, linkedin,
+ *    discovered social platform, website_form, whatsapp).
+ */
 export function primaryChannel(entry: PersonalizationEntry, researchEntry?: ResearchEntry | null): DraftChannel {
+  if (entry.primary_channel) {
+    return entry.primary_channel;
+  }
   const targets = draftTargets(entry, researchEntry);
+  if (targets.email) return 'email';
   const recommended = (entry.strategy?.contact_audit?.best_channel || entry.strategy?.recommended_channel || '').toLowerCase();
   if (recommended.includes('linkedin') && targets.linkedin) return 'linkedin';
   for (const social of targets.extraSocials) {
@@ -453,12 +469,12 @@ export function primaryChannel(entry: PersonalizationEntry, researchEntry?: Rese
       return social.platform;
     }
   }
-  if ((recommended.includes('form') || recommended.includes('website')) && targets.website) return 'website_form';
+  if ((recommended.includes('form') || recommended.includes('website')) && targets.website) return 'contact_form';
   if (recommended.includes('phone') && targets.phone) return 'whatsapp';
-  if (targets.email) return 'email';
   if (targets.linkedin) return 'linkedin';
   if (targets.extraSocials.length > 0) return targets.extraSocials[0]!.platform;
-  if (targets.website) return 'website_form';
+  if (targets.website) return 'contact_form';
+  if (targets.phone) return 'whatsapp';
   return 'email';
 }
 
@@ -466,8 +482,9 @@ export const CHANNEL_LABEL: Record<DraftChannel, string> = {
   email: 'Email',
   linkedin: 'LinkedIn',
   whatsapp: 'WhatsApp',
+  contact_form: 'Contact form',
   website_form: 'Website form',
-  follow_up: 'Message',
+  follow_up: 'Follow-up',
   instagram: SOCIAL_PLATFORM_LABELS.instagram,
   facebook: SOCIAL_PLATFORM_LABELS.facebook,
   x: SOCIAL_PLATFORM_LABELS.x,
@@ -503,8 +520,18 @@ function sanitizeDisplayCopy(raw: string): string {
     .replace(/\b(?:including|such as) (?:titles|books|works|projects) like\b/gi, 'especially');
 }
 
-/** The full text placed on the clipboard for a channel (all social tabs share the concise DM). */
+/** The full text placed on the clipboard for a channel, reading channel-specific drafts first. */
 export function messageFor(entry: PersonalizationEntry, channel: DraftChannel): string {
+  const perChannel =
+    channel !== 'follow_up'
+      ? (entry.channel_drafts as Record<string, { body?: string; follow_up_body?: string }> | undefined)?.[channel]
+      : (entry.channel_drafts as Record<string, { body?: string; follow_up_body?: string }> | undefined)?.email;
+  if (channel === 'follow_up' && perChannel?.follow_up_body) {
+    return sanitizeDisplayCopy(perChannel.follow_up_body);
+  }
+  if (channel !== 'follow_up' && perChannel?.body) {
+    return sanitizeDisplayCopy(perChannel.body);
+  }
   const copy = entry.copy;
   if (!copy) return '';
   const raw = isShortSocialChannel(channel)
@@ -515,8 +542,13 @@ export function messageFor(entry: PersonalizationEntry, channel: DraftChannel): 
   return sanitizeDisplayCopy(raw);
 }
 
-export function subjectFor(entry: PersonalizationEntry, subjectIndex = 0): string {
-  const raw = entry.copy?.subject_lines?.[subjectIndex]?.text ?? entry.copy?.subject_lines?.[0]?.text ?? '';
+export function subjectFor(entry: PersonalizationEntry, subjectIndex = 0, channel?: DraftChannel): string {
+  const perChannel =
+    channel && channel !== 'follow_up'
+      ? (entry.channel_drafts as Record<string, { subject_lines?: Array<{ text: string }> }> | undefined)?.[channel]
+      : undefined;
+  const lines = perChannel?.subject_lines?.length ? perChannel.subject_lines : entry.copy?.subject_lines;
+  const raw = lines?.[subjectIndex]?.text ?? lines?.[0]?.text ?? '';
   return sanitizeDisplayCopy(raw);
 }
 

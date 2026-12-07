@@ -56,6 +56,8 @@ export const SessionResponseSchema = z
     workspaceName: z.string().optional(),
     workspaceKind: z.enum(['personal', 'shared']).optional(),
     role: z.enum(['owner', 'editor', 'viewer']).optional(),
+    isAdmin: z.boolean().optional(),
+    canUsePaidModels: z.boolean().optional(),
   })
   .strict();
 

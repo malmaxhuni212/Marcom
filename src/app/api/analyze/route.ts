@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { JsonFileMemoryStore } from '@/marcom/memory/store';
 import { analyzeBrief } from '@/marcom/agents/brief-analyzer/analyzer';
 import { resolveBriefAnalyzerProvider } from '@/marcom/ai/provider-factory';
-import { resolveAiTierForActor } from '@/marcom/ai/tier';
+import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 import { retrieveMemoryContext } from '@/marcom/memory/retrieval';
 import { authorizeApiRequest } from '@/auth/access';
 import { setGuestCookie } from '@/auth/guest';
@@ -34,13 +34,23 @@ export async function POST(req: Request) {
       project_id: 'new-project' // dummy id since it's not created yet
     }, store);
 
+    const requestedModel = typeof body.model === 'string' ? body.model : undefined;
+    const requestedTier = body.aiTier === 'paid' || body.aiTier === 'free' ? body.aiTier : undefined;
+    const accessCheck = await enforceRequestedModelAccess({
+      isGuest: access.isGuest,
+      actor: access.authenticatedActor ?? access.actor,
+      requestedModel,
+      requestedTier,
+    });
+    if (!accessCheck.ok) {
+      return withGuestCookie(accessCheck.response);
+    }
+
     let provider;
     try {
-      const aiTier = await resolveAiTierForActor({
-        isGuest: access.isGuest,
-        actor: access.authenticatedActor ?? access.actor,
+      provider = resolveBriefAnalyzerProvider(accessCheck.effectiveTier, {
+        requestedModel: accessCheck.requestedModel,
       });
-      provider = resolveBriefAnalyzerProvider(aiTier);
     } catch (e) {
       console.error(e);
       return withGuestCookie(

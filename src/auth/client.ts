@@ -642,6 +642,8 @@ export async function refreshGuestSessionAndQuota(): Promise<{
   workspaceName: string | null;
   workspaceKind: 'personal' | 'shared' | null;
   role: 'owner' | 'editor' | 'viewer' | null;
+  isAdmin: boolean;
+  canUsePaidModels: boolean;
   quota: GuestQuotaSnapshot | null;
 }> {
   const headers = new Headers();
@@ -663,6 +665,8 @@ export async function refreshGuestSessionAndQuota(): Promise<{
       workspaceName: null,
       workspaceKind: null,
       role: null,
+      isAdmin: false,
+      canUsePaidModels: false,
       quota: latestGuestQuota,
     };
   }
@@ -674,6 +678,8 @@ export async function refreshGuestSessionAndQuota(): Promise<{
     workspaceName?: string | null;
     workspaceKind?: 'personal' | 'shared' | null;
     role?: 'owner' | 'editor' | 'viewer' | null;
+    isAdmin?: boolean;
+    canUsePaidModels?: boolean;
     guestToken?: string;
     quota?: GuestQuotaSnapshot;
   };
@@ -693,6 +699,8 @@ export async function refreshGuestSessionAndQuota(): Promise<{
     workspaceName: data.workspaceName ?? null,
     workspaceKind: data.workspaceKind ?? null,
     role: data.role ?? null,
+    isAdmin: Boolean(data.isAdmin),
+    canUsePaidModels: Boolean(data.canUsePaidModels),
     quota: data.quota ?? latestGuestQuota,
   };
 }

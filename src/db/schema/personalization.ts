@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  boolean,
   char,
   check,
   foreignKey,
@@ -58,6 +59,7 @@ export const messageDrafts = pgTable(
       .references(() => campaignProspects.id, { onDelete: 'restrict' }),
     version: integer('version').notNull(),
     channel: varchar('channel', { length: 24 }).notNull(),
+    isPrimary: boolean('is_primary').notNull().default(true),
     subject: text('subject'),
     content: text('content').notNull(),
     alternativeOpening: text('alternative_opening'),
@@ -92,7 +94,7 @@ export const messageDrafts = pgTable(
     check('message_drafts_version_check', sql`${table.version} > 0`),
     check(
       'message_drafts_channel_check',
-      sql`${table.channel} in ('email', 'linkedin', 'multi_channel')`,
+      sql`${table.channel} in ('email', 'linkedin', 'instagram', 'x', 'facebook', 'whatsapp', 'contact_form', 'website_form', 'other', 'multi_channel')`,
     ),
     check(
       'message_drafts_status_check',

@@ -898,3 +898,112 @@ test('1-10 lead ratings compute MARCOM Search System Score and train next discov
   assert.match(agentBlock, /\[9\/10\] Clara Literary/);
   assert.match(agentBlock, /\[2\/10\] Bob Technical/);
 });
+
+test('granular 1–10 lead rating scale assigns distinct weights/directives per score and never collapses 1 vs 3 or 5 vs 7 vs 10', async () => {
+  const { LEAD_RATING_SCALE, LEAD_RATING_SCORES } = await import('../../research/rating-scale');
+
+  // Every integer 1..10 has a unique label, unique agentDirective, and strictly increasing weight
+  const labels = new Set<string>();
+  const directives = new Set<string>();
+  for (let i = 0; i < LEAD_RATING_SCORES.length; i += 1) {
+    const score = LEAD_RATING_SCORES[i]!;
+    const def = LEAD_RATING_SCALE[score];
+    labels.add(def.label);
+    directives.add(def.agentDirective);
+    if (i > 0) {
+      const prev = LEAD_RATING_SCALE[LEAD_RATING_SCORES[i - 1]!];
+      assert.ok(def.weight > prev.weight, `Weight for ${score} must strictly exceed weight for ${prev.score}`);
+    }
+  }
+  assert.equal(labels.size, 10, 'All 10 rating steps must have distinct labels');
+  assert.equal(directives.size, 10, 'All 10 rating steps must have distinct AI directives');
+  assert.notEqual(LEAD_RATING_SCALE[1].agentDirective, LEAD_RATING_SCALE[3].agentDirective);
+  assert.notEqual(LEAD_RATING_SCALE[5].agentDirective, LEAD_RATING_SCALE[7].agentDirective);
+  assert.notEqual(LEAD_RATING_SCALE[8].agentDirective, LEAD_RATING_SCALE[10].agentDirective);
+
+  const target = brief.targets[0]!;
+  const makeEntry = (id: string, name: string, role: string, rating: number, note: string) => ({
+    record: {
+      research_record_version: '1.1' as const,
+      record_id: id,
+      project_id: 'proj-granular',
+      brief_target_id: target.id,
+      target_type: target.target_type,
+      identity: { name, entity_kind: 'person' as const, identity_verified: true },
+      role,
+      organisation: `${name} Org`,
+      country: 'UK',
+      location: 'London',
+      websites: [],
+      social_profiles: [],
+      public_contact: [],
+      key_contacts: [],
+      background: [],
+      work_and_projects: [],
+      achievements: [],
+      industry_activity: [],
+      reason_for_relevance: note,
+      qualification_assessment: [],
+      evidence: [],
+      sources: [],
+      unknowns: [],
+      contradictions: [],
+      fit: { score: rating * 10, band: rating >= 7 ? ('highly_relevant' as const) : ('weak' as const), rationale: note },
+      summary: note,
+      research_confidence: 'high' as const,
+      matched_prospect_id: null,
+      researched_at: '2026-12-07T00:00:00.000Z',
+      research_agent_version: '1.0',
+    },
+    seed: { name, role },
+    qa: { status: 'passed' as const, issues: [] },
+    relationship_status: null,
+    lead_status: rating >= 6 ? ('sent' as const) : ('rejected' as const),
+    lead_rating: rating,
+    model: 'test',
+    searches: [],
+    search_provider: 'test',
+    search_request_ids: [],
+    search_usage: { requests: 1, estimated_cost_usd: 0, latency_ms: 1 },
+    search_warnings: [],
+    review: {
+      project_id: 'proj-granular',
+      record_id: id,
+      status: rating >= 6 ? ('shortlisted' as const) : ('rejected' as const),
+      note,
+      rating,
+      reviewed_at: '2026-12-07T00:00:00.000Z',
+      reviewed_by: 'user',
+    },
+  });
+
+  const entries = [
+    makeEntry('r-1', 'Banned Spam', 'SEO Agency', 1, 'Never target SEO agencies'),
+    makeEntry('r-3', 'Rare Exception', 'Commercial Magazine Editor', 3, 'Usually wrong fit unless indie poetry column'),
+    makeEntry('r-5', 'Borderline Filler', 'General Blogger', 5, 'Minimum viable secondary lead'),
+    makeEntry('r-10', 'Gold Benchmark', 'Independent Poetry Press Founder', 10, 'Exact ideal match'),
+  ];
+
+  const summary = computeSearchSystemRatingSummary(entries, target.target_type);
+  const discoveryCtx = buildDiscoveryLearningPromptContext(summary);
+  assert.ok(discoveryCtx);
+  assert.equal(discoveryCtx.rated_lead_signals.length, 4, 'All individual rated leads across 1–10 must be preserved');
+
+  const sig1 = discoveryCtx.rated_lead_signals.find((s) => s.score === 1);
+  const sig3 = discoveryCtx.rated_lead_signals.find((s) => s.score === 3);
+  const sig5 = discoveryCtx.rated_lead_signals.find((s) => s.score === 5);
+  const sig10 = discoveryCtx.rated_lead_signals.find((s) => s.score === 10);
+  assert.ok(sig1 && sig3 && sig5 && sig10);
+  assert.match(sig1.directive, /HARD EXCLUDE/i);
+  assert.match(sig3.directive, /~90% of the time/i);
+  assert.match(sig5.directive, /BORDERLINE ACCEPTABLE/i);
+  assert.match(sig10.directive, /IDEAL BENCHMARK/i);
+
+  const researchBlock = buildResearchAgentLearningPromptBlock(entries, target.target_type);
+  assert.ok(researchBlock);
+  assert.match(researchBlock, /\[10\/10\] Gold Benchmark/);
+  assert.match(researchBlock, /\[5\/10\] Borderline Filler/);
+  assert.match(researchBlock, /\[3\/10\] Rare Exception/);
+  assert.match(researchBlock, /\[1\/10\] Banned Spam/);
+  assert.match(researchBlock, /1 != 3/);
+});

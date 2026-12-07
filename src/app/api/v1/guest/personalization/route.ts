@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 import { authorizeApiRequest } from '@/auth/access';
 import { resolveGuestIdentity, setGuestCookie } from '@/auth/guest';
 import {
@@ -213,6 +214,17 @@ export async function POST(req: Request): Promise<NextResponse> {
     return withGuestCookie(
       NextResponse.json({ error: 'Invalid JSON request body.' }, { status: 400 }),
     );
+  }
+
+  const requestedModel = typeof body.model === 'string' ? body.model : undefined;
+  const requestedTier = body.aiTier === 'paid' || body.aiTier === 'free' ? body.aiTier : undefined;
+  const guestModelGate = await enforceRequestedModelAccess({
+    isGuest: true,
+    requestedModel,
+    requestedTier,
+  });
+  if (!guestModelGate.ok) {
+    return withGuestCookie(guestModelGate.response);
   }
 
   const parsedBrief = StructuredBriefSchema.safeParse(body.structured_brief);

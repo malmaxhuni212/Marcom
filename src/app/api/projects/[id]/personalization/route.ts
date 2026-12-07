@@ -11,7 +11,7 @@ import {
 } from '@/marcom/memory/research-store';
 import { authorizeCampaignRequest } from '@/auth/access';
 import { resolvePersonalizationProviders } from '@/marcom/ai/provider-factory';
-import { resolveAiTierForActor } from '@/marcom/ai/tier';
+import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 import {
   deletePersonalization as deleteDbPersonalization,
   getPersonalization as getDbPersonalization,
@@ -19,6 +19,7 @@ import {
   listPersonalizations as listDbPersonalizations,
   savePersonalization as saveDbPersonalization,
   savePersonalizationSettings as saveDbPersonalizationSettings,
+  saveSecondaryChannelDraft as saveDbSecondaryChannelDraft,
   summarizePersonalizations,
   updatePersonalizationCopy as updateDbPersonalizationCopy,
   updatePersonalizationStatus as updateDbPersonalizationStatus,
@@ -35,14 +36,17 @@ import {
 } from '@/marcom/memory/personalization-store';
 import {
   buildAdaptivePersonalizationEntry,
+  generateSecondaryChannelDraft,
   runPersonalizationAgent,
 } from '@/marcom/agents/personalization/agent';
 import {
   CategoryOutreachTemplateSchema,
+  ChannelDraftSchema,
   defaultLeadPersonalizationSettings,
   FeedbackScopeSchema,
   LeadPersonalizationSettingsSchema,
   normalizeCategoryKey,
+  OutreachPlatformChannelSchema,
   PERSONALIZATION_VERSION,
   PersonalizationSettingsSchema,
 } from '@/marcom/schemas/personalization';
@@ -819,11 +823,71 @@ export async function POST(req: Request, { params }: RouteCtx) {
     );
   }
 
-  const aiTier = await resolveAiTierForActor({
+  const modelGate = await enforceRequestedModelAccess({
     isGuest: access.isGuest,
     actor: access.authenticatedActor ?? access.actor,
+    requestedModel: body.model,
+    requestedTier: body.aiTier,
   });
-  const { strategistProvider, writerProvider } = resolvePersonalizationProviders(aiTier);
+  if (!modelGate.ok) {
+    return modelGate.response;
+  }
+  const { strategistProvider, writerProvider } = resolvePersonalizationProviders(
+    modelGate.effectiveTier,
+    { requestedModel: modelGate.requestedModel },
+  );
+
+  // On-demand secondary platform draft generation (preserves primary draft, generates tailored message for target platform)
+  if (body.secondaryChannel && candidates.length === 1) {
+    const researchEntry = candidates[0]!;
+    const recId = researchEntry.record.record_id;
+    let existing = await safeGetPersonalization(
+      actor,
+      projectId,
+      recId,
+      access.allowFileFallback,
+    );
+    if (!existing) {
+      existing = buildAdaptivePersonalizationEntry({
+        projectId,
+        researchEntry,
+        brief: project.structured_brief,
+        settings,
+      });
+      await safeSavePersonalization(actor, projectId, existing, access.allowFileFallback);
+    }
+
+    const { entry: updatedEntry, draft: secondaryDraft } = await generateSecondaryChannelDraft({
+      projectId,
+      brief: project.structured_brief,
+      entry: researchEntry,
+      existing,
+      settings,
+      targetChannel: body.secondaryChannel,
+      writerProvider,
+    });
+
+    if (isDatabaseConfigured()) {
+      try {
+        await saveDbSecondaryChannelDraft(actor, projectId, updatedEntry, secondaryDraft);
+      } catch (dbErr) {
+        if (!access.allowFileFallback) throw dbErr;
+        saveFilePersonalization(projectId, updatedEntry);
+      }
+    } else if (access.allowFileFallback) {
+      saveFilePersonalization(projectId, updatedEntry);
+    }
+
+    const enriched = createEntryEnricher([researchEntry])(updatedEntry);
+    return NextResponse.json({
+      success: true,
+      secondaryChannel: body.secondaryChannel,
+      item: enriched,
+      entry: enriched,
+      items: [enriched],
+      results: [enriched],
+    });
+  }
 
   const results: PersonalizationEntry[] = [];
   const errors: { record_id: string; error: string }[] = [];
@@ -1184,6 +1248,80 @@ export async function PATCH(req: Request, { params }: RouteCtx) {
         updated_at: new Date().toISOString(),
       };
       await safeSavePersonalization(access.actor, projectId, updated, access.allowFileFallback);
+    }
+  }
+
+  if (body.channelDraft && typeof body.channelDraft === 'object') {
+    const parsedChannel = OutreachPlatformChannelSchema.safeParse(body.channelDraft.channel);
+    const bodyText = typeof body.channelDraft.body === 'string' ? body.channelDraft.body.trim() : '';
+    if (!parsedChannel.success || !bodyText) {
+      return NextResponse.json(
+        { error: 'Valid channelDraft { channel, body } is required.' },
+        { status: 400 },
+      );
+    }
+    const existingEntry = await safeGetPersonalization(
+      access.actor,
+      projectId,
+      recordId,
+      access.allowFileFallback,
+    );
+    if (existingEntry) {
+      const ch = parsedChannel.data;
+      const prevDraft = existingEntry.channel_drafts?.[ch];
+      const nextDraft = ChannelDraftSchema.parse({
+        channel: ch,
+        is_primary: prevDraft?.is_primary ?? (existingEntry.primary_channel === ch),
+        ...(Array.isArray(body.channelDraft.subject_lines)
+          ? { subject_lines: body.channelDraft.subject_lines }
+          : prevDraft?.subject_lines
+            ? { subject_lines: prevDraft.subject_lines }
+            : {}),
+        body: bodyText,
+        ...(typeof body.channelDraft.follow_up_body === 'string'
+          ? { follow_up_body: body.channelDraft.follow_up_body }
+          : prevDraft?.follow_up_body
+            ? { follow_up_body: prevDraft.follow_up_body }
+            : {}),
+        ...(prevDraft?.alternative_opening !== undefined
+          ? { alternative_opening: prevDraft.alternative_opening }
+          : {}),
+        ...(prevDraft?.hook_usage ? { hook_usage: prevDraft.hook_usage } : {}),
+        generated_at: prevDraft?.generated_at ?? new Date().toISOString(),
+        edited_by_human: true,
+      });
+      const nextEntry: PersonalizationEntry = {
+        ...existingEntry,
+        channel_drafts: {
+          ...(existingEntry.channel_drafts ?? {}),
+          [ch]: nextDraft,
+        },
+        copy: existingEntry.copy
+          ? {
+              ...existingEntry.copy,
+              ...(ch === 'email' || ch === 'contact_form' || ch === 'website_form'
+                ? { email_body: bodyText }
+                : ch === 'linkedin'
+                  ? { linkedin_message: bodyText }
+                  : {}),
+            }
+          : existingEntry.copy,
+        edited_by_human: true,
+        updated_at: new Date().toISOString(),
+      };
+      if (isDatabaseConfigured()) {
+        try {
+          updated = await saveDbSecondaryChannelDraft(access.actor, projectId, nextEntry, nextDraft);
+        } catch {
+          if (access.allowFileFallback) {
+            saveFilePersonalization(projectId, nextEntry);
+            updated = nextEntry;
+          }
+        }
+      } else if (access.allowFileFallback) {
+        saveFilePersonalization(projectId, nextEntry);
+        updated = nextEntry;
+      }
     }
   }
 
