@@ -1,5 +1,4 @@
 import { eq } from 'drizzle-orm';
-import { NextResponse } from 'next/server';
 import { getDatabase, type MarcomDatabase } from '@/db/client';
 import { isDatabaseConfigured } from '@/db/env';
 import { LOCAL_USER_ID, type ActorContext } from '@/db/local-actor';
@@ -158,12 +157,14 @@ export type EnforceModelAccessResult =
       ok: false;
       status: 403;
       error: string;
-      response: NextResponse;
+      response: Response;
     };
 
 /**
  * Server-side gate called on every LLM-invoking API route.
  * Rejects unauthorized requests for paid models with HTTP 403 Forbidden.
+ * Uses the standard Web Response API (not next/server) so this module stays
+ * safe to bundle into standalone ESM Netlify background functions.
  */
 export async function enforceRequestedModelAccess(input: {
   isGuest?: boolean;
@@ -186,7 +187,7 @@ export async function enforceRequestedModelAccess(input: {
       ok: false,
       status: 403,
       error: verdict.error,
-      response: NextResponse.json(
+      response: Response.json(
         {
           error: verdict.error,
           code: 'paid_model_forbidden',

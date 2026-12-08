@@ -98,7 +98,12 @@ export async function POST(req: Request): Promise<Response> {
     requestedTier,
   });
   if (!guestModelGate.ok) {
-    return withGuestCookie(guestModelGate.response);
+    return withGuestCookie(
+      NextResponse.json(
+        { error: guestModelGate.error, code: 'paid_model_forbidden' },
+        { status: 403 },
+      ),
+    );
   }
 
   const requestedCount = seed.name ? 1 : Math.floor(rawCount);

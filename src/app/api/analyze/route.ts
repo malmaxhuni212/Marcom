@@ -43,7 +43,12 @@ export async function POST(req: Request) {
       requestedTier,
     });
     if (!accessCheck.ok) {
-      return withGuestCookie(accessCheck.response);
+      return withGuestCookie(
+        NextResponse.json(
+          { error: accessCheck.error, code: 'paid_model_forbidden' },
+          { status: 403 },
+        ),
+      );
     }
 
     let provider;

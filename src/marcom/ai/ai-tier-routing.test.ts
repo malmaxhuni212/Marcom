@@ -82,8 +82,20 @@ test('Provider factory maps paid tier to Gemini/Perplexity/OpenAI and keeps free
   assert.equal(paidBrief.name, 'gemini');
 
   const paidResearch = resolveResearchProviders('paid', { env: PAID_ENV });
-  assert.equal(paidResearch.llmProvider.name, 'gemini');
+  assert.equal(paidResearch.llmProvider.name, 'perplexity');
+  assert.equal(paidResearch.llmProvider.model, 'sonar-pro');
   assert.equal(paidResearch.searchProvider.key, 'perplexity');
+
+  // When PERPLEXITY_API_KEY is missing, paid research LLM falls back to Gemini
+  const geminiOnlyResearch = resolveResearchProviders('paid', {
+    env: {
+      GEMINI_API_KEY: 'test-gemini-key',
+      SEARCH_PROVIDER: 'exa',
+      EXA_API_KEY: 'test-exa-key',
+    },
+  });
+  assert.equal(geminiOnlyResearch.llmProvider.name, 'gemini');
+  assert.equal(geminiOnlyResearch.searchProvider.key, 'exa');
 
   const paidPersonalization = resolvePersonalizationProviders('paid', { env: PAID_ENV });
   assert.equal(paidPersonalization.strategistProvider.name, 'gemini');
@@ -116,7 +128,7 @@ test('Provider factory maps paid tier to Gemini/Perplexity/OpenAI and keeps free
   };
   assert.equal(resolveBriefAnalyzerProvider('paid', { env: paidOnlyEnv }).name, 'gemini');
   const paidOnlyResearch = resolveResearchProviders('paid', { env: paidOnlyEnv });
-  assert.equal(paidOnlyResearch.llmProvider.name, 'gemini');
+  assert.equal(paidOnlyResearch.llmProvider.name, 'perplexity');
   assert.equal(paidOnlyResearch.searchProvider.key, 'perplexity');
   assert.equal(resolvePersonalizationProviders('paid', { env: paidOnlyEnv }).writerProvider.name, 'openai');
 });
@@ -362,4 +374,84 @@ test('Feature 2: model registry classifies free/paid tiers and enforces 403 Forb
     assert.equal(allowedAdminPaid.effectiveTier, 'paid');
     assert.equal(allowedAdminPaid.requestedModel?.id, 'gpt-4o');
   }
+});
+
+test('Netlify worker safety: tier.ts does not import next/server and Gemini 2.5 Flash disables thinking budget for structured JSON', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const tierSource = readFileSync(join(process.cwd(), 'src', 'marcom', 'ai', 'tier.ts'), 'utf8');
+  assert.equal(
+    /from\s+['"]next\//.test(tierSource),
+    false,
+    'tier.ts must not import next/* because it is bundled into the standalone ESM Netlify background worker',
+  );
+
+  const { GeminiProvider } = await import('../llm/gemini');
+  let capturedBody: Record<string, unknown> | null = null;
+  const gemini = new GeminiProvider({
+    apiKey: 'test-key',
+    model: 'gemini-2.5-flash',
+    fetchImplementation: (async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'internal reasoning...', thought: true },
+                  { text: '{"candidates":[]}' },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+  });
+
+  const out = await gemini.complete({
+    system: 'Return JSON only.',
+    user: 'Extract candidates',
+    maxTokens: 2500,
+  });
+  assert.equal(out, '{"candidates":[]}');
+  const genConfig = (capturedBody as { generationConfig?: { thinkingConfig?: { thinkingBudget?: number } } } | null)
+    ?.generationConfig;
+  assert.equal(genConfig?.thinkingConfig?.thinkingBudget, 0);
+});
+
+test('PerplexityProvider formats research LLM requests with sonar-pro and retries without disable_search on 400', async () => {
+  const { PerplexityProvider } = await import('../llm/perplexity-provider');
+  const calls: Array<{ auth: string; body: Record<string, unknown> }> = [];
+  const provider = new PerplexityProvider({
+    apiKey: 'secret-pplx-llm-key',
+    fetchImplementation: (async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      const auth = new Headers(init?.headers).get('authorization') ?? '';
+      calls.push({ auth, body });
+      if (calls.length === 1) {
+        return new Response('disable_search unsupported', { status: 400 });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: '{"candidates":[{"name":"Test Press"}]}' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch,
+  });
+
+  const text = await provider.complete({
+    system: 'Return JSON only.',
+    user: 'Extract candidates from supplied evidence.',
+    maxTokens: 2500,
+  });
+  assert.equal(text, '{"candidates":[{"name":"Test Press"}]}');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0]?.auth, 'Bearer secret-pplx-llm-key');
+  assert.equal(calls[0]?.body.model, 'sonar-pro');
+  assert.equal(calls[0]?.body.disable_search, true);
+  assert.equal(calls[1]?.body.disable_search, undefined);
 });

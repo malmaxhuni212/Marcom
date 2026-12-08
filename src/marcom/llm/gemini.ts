@@ -1,7 +1,7 @@
 import type { LLMProvider, LLMRequest } from './provider';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
-const DEFAULT_GEMINI_TIMEOUT_MS = 22_000;
+const DEFAULT_GEMINI_TIMEOUT_MS = 35_000;
 
 export interface GeminiProviderOptions {
   apiKey?: string;
@@ -52,6 +52,10 @@ export class GeminiProvider implements LLMProvider {
       temperature: opts?.temperature ?? 0.15,
       maxOutputTokens: request.maxTokens ?? 4096,
     };
+    if (/^gemini-2\.5-flash/i.test(this.model)) {
+      // Prevent dynamic thinking tokens from consuming maxOutputTokens or timing out structured JSON extraction.
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
     if (shouldRequestJson(request, opts)) {
       generationConfig.responseMimeType = 'application/json';
     }
@@ -87,12 +91,13 @@ export class GeminiProvider implements LLMProvider {
 
     const data = (await response.json()) as {
       candidates?: Array<{
-        content?: { parts?: Array<{ text?: unknown }> };
+        content?: { parts?: Array<{ text?: unknown; thought?: unknown }> };
       }>;
     };
     const parts = data.candidates?.[0]?.content?.parts ?? [];
     const text = parts
-      .map((part) => (typeof part.text === 'string' ? part.text : ''))
+      .filter((part) => !part.thought && typeof part.text === 'string')
+      .map((part) => part.text as string)
       .join('')
       .trim();
 

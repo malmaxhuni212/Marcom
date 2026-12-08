@@ -1,6 +1,10 @@
 import { DEFAULT_GEMINI_MODEL, GeminiProvider } from '../llm/gemini';
 import { GroqProvider } from '../llm/groq-provider';
 import { DEFAULT_OPENAI_MODEL, OpenAIProvider } from '../llm/openai-provider';
+import {
+  DEFAULT_PERPLEXITY_RESEARCH_MODEL,
+  PerplexityProvider,
+} from '../llm/perplexity-provider';
 import type { LLMProvider } from '../llm/provider';
 import {
   DEFAULT_PERPLEXITY_MODEL,
@@ -40,6 +44,17 @@ function buildOpenAIProvider(env: EnvMap, modelOverride?: string): OpenAIProvide
     trimKey(env.PAID_OPENAI_MODEL) ||
     DEFAULT_OPENAI_MODEL;
   return new OpenAIProvider({ apiKey, model });
+}
+
+function buildPerplexityLLMProvider(env: EnvMap, modelOverride?: string): PerplexityProvider | null {
+  const apiKey = trimKey(env.PERPLEXITY_API_KEY);
+  if (!apiKey) return null;
+  const model =
+    trimKey(modelOverride) ||
+    trimKey(env.PAID_PERPLEXITY_RESEARCH_MODEL) ||
+    trimKey(env.PAID_PERPLEXITY_MODEL) ||
+    DEFAULT_PERPLEXITY_RESEARCH_MODEL;
+  return new PerplexityProvider({ apiKey, model });
 }
 
 function buildPerplexitySearchProvider(
@@ -91,6 +106,9 @@ function buildRequestedProvider(
   }
   if (entry.provider === 'openai') {
     return buildOpenAIProvider(env, entry.id);
+  }
+  if (entry.provider === 'perplexity') {
+    return buildPerplexityLLMProvider(env, entry.id);
   }
   return null;
 }
@@ -150,7 +168,8 @@ export function resolveBriefAnalyzerProvider(
 
 /**
  * Research Discovery, Extraction & QA:
- * - paid: Gemini (LLM) + Perplexity (Search), each silently falling back to free Groq + free Search
+ * - paid: Perplexity paid models (Sonar Pro LLM + Perplexity Search), silently falling back
+ *         to Gemini (if configured) and then free Groq + free Search
  * - free: Groq (LLM) + configured free Search (Exa / Groq browser)
  */
 export function resolveResearchProviders(
@@ -192,21 +211,41 @@ export function resolveResearchProviders(
     const requestedPrimary = buildRequestedProvider(options?.requestedModel, 'paid', env, {
       onWait: options?.onWait,
     });
-    const gemini =
-      requestedPrimary && requestedPrimary.name !== 'groq'
-        ? requestedPrimary
-        : requestedPrimary?.name === 'groq'
-          ? null
-          : buildGeminiProvider(env, env.PAID_GEMINI_RESEARCH_MODEL);
-    const llmProvider: LLMProvider = requestedPrimary?.name === 'groq'
-      ? requestedPrimary
-      : gemini
+    const geminiFallback = buildGeminiProvider(env, env.PAID_GEMINI_RESEARCH_MODEL);
+    const perplexityLlm = buildPerplexityLLMProvider(env, env.PAID_PERPLEXITY_RESEARCH_MODEL);
+    const researchFallbackFactory = (): LLMProvider =>
+      geminiFallback
         ? new FallbackLLMProvider({
-            task: 'research_llm',
-            primary: gemini,
+            task: 'research_llm_secondary',
+            primary: geminiFallback,
             fallbackFactory: getFreeGroq,
           })
         : getFreeGroq();
+
+    let llmProvider: LLMProvider;
+    if (requestedPrimary?.name === 'groq') {
+      llmProvider = requestedPrimary;
+    } else if (requestedPrimary) {
+      llmProvider = new FallbackLLMProvider({
+        task: 'research_llm',
+        primary: requestedPrimary,
+        fallbackFactory: getFreeGroq,
+      });
+    } else if (perplexityLlm) {
+      llmProvider = new FallbackLLMProvider({
+        task: 'research_llm',
+        primary: perplexityLlm,
+        fallbackFactory: researchFallbackFactory,
+      });
+    } else if (geminiFallback) {
+      llmProvider = new FallbackLLMProvider({
+        task: 'research_llm',
+        primary: geminiFallback,
+        fallbackFactory: getFreeGroq,
+      });
+    } else {
+      llmProvider = getFreeGroq();
+    }
 
     const rawSearchProvider = trimKey(env.SEARCH_PROVIDER).toLowerCase();
     const isFakeSearch = options?.searchConfig?.SEARCH_PROVIDER === 'fake' || rawSearchProvider === 'fake';

@@ -20,7 +20,7 @@ export interface ModelRegistryEntry {
 
 export const DEFAULT_FREE_MODEL_ID = 'openai/gpt-oss-20b';
 export const DEFAULT_PAID_BRIEF_MODEL_ID = 'gemini-2.5-flash';
-export const DEFAULT_PAID_RESEARCH_MODEL_ID = 'gemini-2.5-flash';
+export const DEFAULT_PAID_RESEARCH_MODEL_ID = 'sonar-pro';
 export const DEFAULT_PAID_WRITER_MODEL_ID = 'gpt-4o';
 
 export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
@@ -44,7 +44,7 @@ export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
     id: 'gemini-2.5-flash',
     provider: 'gemini',
     label: 'Google Gemini 2.5 Flash',
-    description: 'Paid high-context model for brief synthesis, deep research extraction, and strategy.',
+    description: 'Paid high-context model for brief synthesis and outreach strategy.',
     tier: 'paid',
     tasks: ['brief', 'research', 'personalization'],
   },
@@ -63,6 +63,14 @@ export const MODEL_REGISTRY: readonly ModelRegistryEntry[] = [
     description: 'Paid flagship OpenAI model for highest-quality outreach copywriting.',
     tier: 'paid',
     tasks: ['brief', 'research', 'personalization'],
+  },
+  {
+    id: 'sonar-pro',
+    provider: 'perplexity',
+    label: 'Perplexity Sonar Pro',
+    description: 'Paid Perplexity deep research model for prospect qualification and evidence extraction.',
+    tier: 'paid',
+    tasks: ['research'],
   },
   {
     id: 'sonar',

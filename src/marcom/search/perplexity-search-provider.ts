@@ -120,8 +120,14 @@ export class PerplexitySearchProvider implements SearchProvider {
     try {
       return await this.#searchViaSearchApi(request, effectiveLimit, context);
     } catch (error) {
-      // If the dedicated /search endpoint is unavailable (404/405), fall back to Sonar chat search.
-      if (error instanceof SearchProviderError && error.message.includes('HTTP 404')) {
+      // If the dedicated /search endpoint is unavailable (404/405) or rejects parameters (400/422),
+      // fall back to Sonar chat search before failing over to the free search provider.
+      if (
+        error instanceof SearchProviderError &&
+        (error.code === 'invalid_request' ||
+          error.message.includes('HTTP 404') ||
+          error.message.includes('HTTP 405'))
+      ) {
         return this.#searchViaSonar(request, effectiveLimit, context);
       }
       throw error;
