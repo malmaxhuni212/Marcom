@@ -10,7 +10,11 @@ import {
   updateResearchReview as updateFileResearchReview,
 } from '@/marcom/memory/research-store';
 import { authorizeCampaignRequest } from '@/auth/access';
-import { resolvePersonalizationProviders } from '@/marcom/ai/provider-factory';
+import {
+  resolvePersonalizationProviders,
+  selectWriterQualityTier,
+  type WriterQualityTier,
+} from '@/marcom/ai/provider-factory';
 import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 import {
   deletePersonalization as deleteDbPersonalization,
@@ -832,10 +836,21 @@ export async function POST(req: Request, { params }: RouteCtx) {
   if (!modelGate.ok) {
     return modelGate.response;
   }
-  const { strategistProvider, writerProvider } = resolvePersonalizationProviders(
-    modelGate.effectiveTier,
-    { requestedModel: modelGate.requestedModel },
-  );
+  const providerCache = new Map<
+    WriterQualityTier,
+    ReturnType<typeof resolvePersonalizationProviders>
+  >();
+  const getProvidersForTier = (writerQualityTier: WriterQualityTier) => {
+    let cached = providerCache.get(writerQualityTier);
+    if (!cached) {
+      cached = resolvePersonalizationProviders(modelGate.effectiveTier, {
+        requestedModel: modelGate.requestedModel,
+        writerQualityTier,
+      });
+      providerCache.set(writerQualityTier, cached);
+    }
+    return cached;
+  };
 
   // On-demand secondary platform draft generation (preserves primary draft, generates tailored message for target platform)
   if (body.secondaryChannel && candidates.length === 1) {
@@ -856,6 +871,13 @@ export async function POST(req: Request, { params }: RouteCtx) {
       });
       await safeSavePersonalization(actor, projectId, existing, access.allowFileFallback);
     }
+
+    const secondaryWriterTier = selectWriterQualityTier({
+      leadRating: researchEntry.lead_rating,
+      fitScore: researchEntry.record.fit?.score,
+      secondaryChannel: body.secondaryChannel,
+    });
+    const { writerProvider } = getProvidersForTier(secondaryWriterTier);
 
     const { entry: updatedEntry, draft: secondaryDraft } = await generateSecondaryChannelDraft({
       projectId,
@@ -954,6 +976,13 @@ export async function POST(req: Request, { params }: RouteCtx) {
       : existing?.previous_versions ?? [];
 
     try {
+      const leadWriterTier = selectWriterQualityTier({
+        leadRating: researchEntry.lead_rating,
+        fitScore: researchEntry.record.fit?.score,
+        isFeedbackRewrite: Boolean(rewriteFeedback),
+      });
+      const { strategistProvider, writerProvider } = getProvidersForTier(leadWriterTier);
+
       // Guard against serverless execution exceeding edge/gateway timeouts (e.g. Netlify 26s limit)
       const agentPromise = runPersonalizationAgent({
         projectId,

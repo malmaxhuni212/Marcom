@@ -31,6 +31,12 @@ import {
   resolveCategoryTemplateForProspect,
   type PersonalizationSettings,
 } from '../../schemas/personalization';
+import {
+  directFetchLeadWebsite,
+  extractPublicEmailsFromHtml,
+  isDirectFetchSafeUrl,
+  type DirectSiteFetchResult,
+} from '../../research/direct-fetch';
 
 export type ResearchStage = 'resolving' | 'researching' | 'validating' | 'saving' | 'complete';
 
@@ -49,6 +55,8 @@ export interface RunResearchInput {
   llmProvider: LLMProvider;
   existingEntries?: ResearchEntry[];
   personalizationSettings?: Partial<PersonalizationSettings> | null;
+  /** Optional direct HTTP site fetcher override (primarily for deterministic unit testing). */
+  directFetch?: typeof directFetchLeadWebsite;
   onProgress?: (p: ResearchProgress) => void;
 }
 
@@ -330,6 +338,84 @@ const NORMALIZER_SYSTEM = `Convert the research notes into ONE JSON object with 
 {"name","entity_kind","identity_verified","role","organisation","country","location","websites":[{"url","type","title"}],"social_profiles":[{"platform","profile_url","username","display_name","verified_status","confidence","source_ids"}],"public_contact":[{"kind","value","is_professional","source_ids","confidence"}],"key_contacts":[{"name","role","department","email","linkedin_url","phone","relevance","source_ids","confidence"}],"background":["string"],"work_and_projects":["string"],"achievements":["string"],"industry_activity":["string"],"criteria":[{"criterion","status","note","sources"}],"evidence":[{"claim","field","sources","confidence","quote"}],"sources":[{"id","url","title","type"}],"unknowns":[{"field","reason"}],"contradictions","fit_score","fit_rationale","summary","confidence"}
 Use ONLY information present in the notes. Never add facts, URLs or contacts. Missing = null or []. Output JSON only. fit_score must be an integer 1-10 reflecting qualification criteria met.`;
 
+const SOCIAL_OR_DIRECTORY_HOSTS = new Set([
+  'linkedin.com',
+  'instagram.com',
+  'facebook.com',
+  'x.com',
+  'twitter.com',
+  'tiktok.com',
+  'threads.net',
+  'youtube.com',
+  'wikipedia.org',
+  'wikidata.org',
+  'crunchbase.com',
+  'bloomberg.com',
+]);
+
+function isNonSocialOfficialUrl(rawUrl: string | undefined, excludedDomains: string[]): boolean {
+  if (!rawUrl) return false;
+  const parsed = isDirectFetchSafeUrl(rawUrl);
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+  if (isExcludedDomainUrl(rawUrl, excludedDomains)) return false;
+  for (const blocked of SOCIAL_OR_DIRECTORY_HOSTS) {
+    if (host === blocked || host.endsWith(`.${blocked}`)) return false;
+  }
+  return true;
+}
+
+function pickOfficialWebsiteForDirectFetch(
+  seed: ProspectSeed,
+  candidates: SearchCandidate[],
+  excludedDomains: string[],
+): string | null {
+  if (seed.website) {
+    const normalized = seed.website.startsWith('http') ? seed.website : `https://${seed.website}`;
+    if (isNonSocialOfficialUrl(normalized, excludedDomains)) return normalized;
+  }
+  for (const candidate of candidates) {
+    if (isNonSocialOfficialUrl(candidate.url, excludedDomains)) {
+      return candidate.url;
+    }
+  }
+  return null;
+}
+
+function buildDirectSiteCandidates(site: DirectSiteFetchResult | null): SearchCandidate[] {
+  if (!site?.fetchedOk || site.pages.length === 0) return [];
+  return site.pages.map((page, idx) => {
+    const highlights: string[] = [];
+    if (page.emails.length > 0) {
+      highlights.push(`Public emails on page: ${page.emails.join(', ')}`);
+    }
+    if (page.socialUrls.length > 0) {
+      highlights.push(
+        `Social links on page: ${page.socialUrls.map((s) => `${s.platform}: ${s.url}`).join('; ')}`,
+      );
+    }
+    return {
+      providerResultId: `direct-site-${idx + 1}`,
+      url: page.url,
+      title: page.title || page.url,
+      author: null,
+      publishedAt: page.retrievedAt,
+      text: page.text,
+      highlights,
+      score: 1,
+    };
+  });
+}
+
+function extractUsableEmailsFromCandidates(candidates: SearchCandidate[]): string[] {
+  const combined = candidates
+    .map((c) => `${c.title}\n${c.highlights.join('\n')}\n${c.text}`)
+    .join('\n');
+  return extractPublicEmailsFromHtml(combined, combined).filter(
+    (email) => !/^(?:abuse|privacy|whois|noreply|no-reply|postmaster)@/i.test(email),
+  );
+}
+
 export async function runResearchAgent(input: RunResearchInput): Promise<ResearchEntry> {
   const { projectId, brief, seed, store, searchProvider, llmProvider } = input;
   const progress = (stage: ResearchStage, message: string) => input.onProgress?.({ stage, message });
@@ -400,49 +486,96 @@ export async function runResearchAgent(input: RunResearchInput): Promise<Researc
     progress('validating', 'Web search returned no sources');
   }
 
+  // ---------- 2a. Free ($0) direct website scrape of official site + /contact page ----------
+  // Fetches first-party site text, emails, and social links at $0 before deciding whether paid
+  // organisation key-contact searches are needed.
+  const directWebsiteUrl = pickOfficialWebsiteForDirectFetch(
+    seed,
+    search.candidates,
+    sourcePrefs.excludedDomains,
+  );
+  const directFetcher =
+    input.directFetch ?? (searchProvider.key === 'fake' ? null : directFetchLeadWebsite);
+  let directSite: DirectSiteFetchResult | null = null;
+  if (directWebsiteUrl && directFetcher) {
+    progress('researching', `Reading official website for ${seed.name}`);
+    directSite = await directFetcher(directWebsiteUrl, { timeoutMs: 4_500 }).catch(() => null);
+  }
+  const directSiteCandidates = buildDirectSiteCandidates(directSite);
+  const snippetEmails = extractUsableEmailsFromCandidates([
+    ...search.candidates,
+    ...extraSourceSearches.flatMap((response) => response.candidates),
+  ]);
+  const directEmails = (directSite?.emails ?? []).filter(
+    (email) => !/^(?:abuse|privacy|whois|noreply|no-reply|postmaster)@/i.test(email),
+  );
+  const hasVerifiedPublicEmail = directEmails.length > 0 || snippetEmails.length > 0;
+
   // ---------- 2b. Key contacts inside organisations ----------
-  // Organisations rarely publish a direct inbox, so also look for the named people who handle this kind of request.
+  // Only spend extra paid searches for organisation key contacts when neither the primary search
+  // nor the free direct /contact website scrape surfaced a verified public email.
   let contactRoles: string[] | null = null;
   const contactSearches: SearchResponse[] = [];
   const contactWarnings: string[] = [];
   if (isOrganisationProspect(seed, target)) {
-    contactRoles = await suggestContactRoles(brief, target, llmProvider);
-    progress('researching', `Looking for the right people to contact at ${seed.name}`);
-    const queries = buildContactQueries(seed, contactRoles);
-    const limit = Math.min(8, caps.maximumResults);
-    const domain = domainOf(seed.website ?? search.candidates[0]?.url);
-    const peopleCategory = caps.supportsCategory ? ('people' as const) : undefined;
-    const settled = await Promise.allSettled([
-      searchProvider.search({
-        query: queries.team,
-        resultLimit: limit,
-        includeDomains: domain && caps.supportsDomainFilters ? [domain] : [],
-        excludeDomains: caps.supportsDomainFilters ? sourcePrefs.excludedDomains : [],
-      }),
-      searchProvider.search({
-        query: queries.people,
-        resultLimit: limit,
-        includeDomains: [],
-        excludeDomains: !peopleCategory && caps.supportsDomainFilters ? sourcePrefs.excludedDomains : [],
-        category: peopleCategory,
-      }),
-    ]);
-    for (const result of settled) {
-      if (result.status === 'fulfilled') contactSearches.push(result.value);
-      else contactWarnings.push(`Key contact search failed: ${(result.reason as Error)?.message ?? 'unknown error'}`);
+    if (hasVerifiedPublicEmail) {
+      // Still instruct the extractor to capture any named staff found on the scraped pages at $0.
+      contactRoles = DEFAULT_CONTACT_ROLES;
+    } else {
+      contactRoles = await suggestContactRoles(brief, target, llmProvider);
+      progress('researching', `Looking for the right people to contact at ${seed.name}`);
+      const queries = buildContactQueries(seed, contactRoles);
+      const limit = Math.min(8, caps.maximumResults);
+      const domain = domainOf(directWebsiteUrl ?? seed.website ?? search.candidates[0]?.url);
+      const peopleCategory = caps.supportsCategory ? ('people' as const) : undefined;
+      const settled = await Promise.allSettled([
+        searchProvider.search({
+          query: queries.team,
+          resultLimit: limit,
+          includeDomains: domain && caps.supportsDomainFilters ? [domain] : [],
+          excludeDomains: caps.supportsDomainFilters ? sourcePrefs.excludedDomains : [],
+        }),
+        searchProvider.search({
+          query: queries.people,
+          resultLimit: limit,
+          includeDomains: [],
+          excludeDomains: !peopleCategory && caps.supportsDomainFilters ? sourcePrefs.excludedDomains : [],
+          category: peopleCategory,
+        }),
+      ]);
+      for (const result of settled) {
+        if (result.status === 'fulfilled') contactSearches.push(result.value);
+        else contactWarnings.push(`Key contact search failed: ${(result.reason as Error)?.message ?? 'unknown error'}`);
+      }
     }
   }
 
   const extraSourceCandidates = extraSourceSearches.flatMap((response) => response.candidates);
   const contactCandidates = contactSearches.flatMap((response) => response.candidates);
+  const hasDirectSite = directSiteCandidates.length > 0;
   const hasContacts = contactCandidates.length > 0;
   const hasExtra = extraSourceCandidates.length > 0;
   const evidence = buildEvidence(
     [
       {
+        candidates: directSiteCandidates,
+        maximumCharacters: 2_600,
+        perCandidateCharacters: 1_500,
+      },
+      {
         candidates: search.candidates,
-        maximumCharacters: hasContacts && hasExtra ? 4_000 : hasContacts ? 5_200 : hasExtra ? 6_000 : 8_000,
-        perCandidateCharacters: hasContacts || hasExtra ? 1_800 : 2_200,
+        maximumCharacters: hasDirectSite
+          ? hasContacts || hasExtra
+            ? 3_600
+            : 5_400
+          : hasContacts && hasExtra
+            ? 4_000
+            : hasContacts
+              ? 5_200
+              : hasExtra
+                ? 6_000
+                : 8_000,
+        perCandidateCharacters: hasContacts || hasExtra || hasDirectSite ? 1_800 : 2_200,
       },
       {
         candidates: extraSourceCandidates,

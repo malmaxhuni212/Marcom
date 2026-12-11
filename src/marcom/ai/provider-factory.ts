@@ -17,7 +17,12 @@ import {
   type SearchConfiguration,
 } from '../search/registry';
 import { FallbackLLMProvider, FallbackSearchProvider } from './fallback-providers';
-import { findModelDefinition, type ModelRegistryEntry } from './model-registry';
+import {
+  DEFAULT_PAID_STANDARD_WRITER_MODEL_ID,
+  findModelDefinition,
+  type ModelRegistryEntry,
+} from './model-registry';
+import { fitScoreToRating10 } from '../research/rating-scale';
 import type { AiTier } from './tier';
 
 type EnvMap = Record<string, string | undefined>;
@@ -167,9 +172,11 @@ export function resolveBriefAnalyzerProvider(
 }
 
 /**
- * Research Discovery, Extraction & QA:
- * - paid: Perplexity paid models (Sonar Pro LLM + Perplexity Search), silently falling back
- *         to Gemini (if configured) and then free Groq + free Search
+ * Research Discovery, Extraction & QA (Quality/Cost Sweet Spot):
+ * - paid: Perplexity live Web Search (`/search`) paired with Gemini 2.5 Flash (`thinkingBudget: 0`,
+ *         native JSON mode) for structured evidence extraction (~85% cheaper than sonar-pro with
+ *         cleaner JSON), silently falling back to Perplexity Sonar (`$1/$1`) and then free Groq + Exa.
+ *         Operators can still force a Perplexity extraction model via `PAID_PERPLEXITY_RESEARCH_MODEL`.
  * - free: Groq (LLM) + configured free Search (Exa / Groq browser)
  */
 export function resolveResearchProviders(
@@ -211,13 +218,24 @@ export function resolveResearchProviders(
     const requestedPrimary = buildRequestedProvider(options?.requestedModel, 'paid', env, {
       onWait: options?.onWait,
     });
-    const geminiFallback = buildGeminiProvider(env, env.PAID_GEMINI_RESEARCH_MODEL);
-    const perplexityLlm = buildPerplexityLLMProvider(env, env.PAID_PERPLEXITY_RESEARCH_MODEL);
-    const researchFallbackFactory = (): LLMProvider =>
-      geminiFallback
+    const explicitPerplexityResearchModel = trimKey(env.PAID_PERPLEXITY_RESEARCH_MODEL);
+    const geminiPrimary = buildGeminiProvider(env, env.PAID_GEMINI_RESEARCH_MODEL);
+    const perplexityLlm = buildPerplexityLLMProvider(env, explicitPerplexityResearchModel || undefined);
+
+    const perplexityFallbackFactory = (): LLMProvider =>
+      perplexityLlm
         ? new FallbackLLMProvider({
             task: 'research_llm_secondary',
-            primary: geminiFallback,
+            primary: perplexityLlm,
+            fallbackFactory: getFreeGroq,
+          })
+        : getFreeGroq();
+
+    const geminiFallbackFactory = (): LLMProvider =>
+      geminiPrimary
+        ? new FallbackLLMProvider({
+            task: 'research_llm_secondary',
+            primary: geminiPrimary,
             fallbackFactory: getFreeGroq,
           })
         : getFreeGroq();
@@ -231,16 +249,22 @@ export function resolveResearchProviders(
         primary: requestedPrimary,
         fallbackFactory: getFreeGroq,
       });
+    } else if (explicitPerplexityResearchModel && perplexityLlm) {
+      llmProvider = new FallbackLLMProvider({
+        task: 'research_llm',
+        primary: perplexityLlm,
+        fallbackFactory: geminiFallbackFactory,
+      });
+    } else if (geminiPrimary) {
+      llmProvider = new FallbackLLMProvider({
+        task: 'research_llm',
+        primary: geminiPrimary,
+        fallbackFactory: perplexityFallbackFactory,
+      });
     } else if (perplexityLlm) {
       llmProvider = new FallbackLLMProvider({
         task: 'research_llm',
         primary: perplexityLlm,
-        fallbackFactory: researchFallbackFactory,
-      });
-    } else if (geminiFallback) {
-      llmProvider = new FallbackLLMProvider({
-        task: 'research_llm',
-        primary: geminiFallback,
         fallbackFactory: getFreeGroq,
       });
     } else {
@@ -344,10 +368,42 @@ export function resolveImportTriageProvider(
   return freeFactory();
 }
 
+export type WriterQualityTier = 'flagship' | 'standard';
+
+const LONG_FORM_OUTREACH_CHANNELS = new Set(['email', 'contact_form', 'website_form']);
+
 /**
- * Personalization Agent (Agent 3):
- * - paid: Gemini for Strategist (Model 1), OpenAI for Copywriter / Drafting Outreach (Model 2),
- *         both silently falling back to free Groq personalization pool
+ * Selects the quality/cost sweet-spot OpenAI writer tier for a paid lead:
+ * - 'flagship' (gpt-4o): High-Fit VIP leads (rating >= 8/10), explicit reviewer feedback rewrites,
+ *   and long-form secondary drafts (email / contact_form) for High-Fit leads.
+ * - 'standard' (gpt-4o-mini): Medium/lower-fit leads (1–7/10) following mandatory category templates,
+ *   plus short secondary social DMs (<280 chars on LinkedIn, Instagram, X, Facebook, WhatsApp).
+ */
+export function selectWriterQualityTier(input: {
+  leadRating?: number | null;
+  fitScore?: number | null;
+  isFeedbackRewrite?: boolean;
+  secondaryChannel?: string | null;
+}): WriterQualityTier {
+  if (input.isFeedbackRewrite) return 'flagship';
+  const effectiveRating =
+    typeof input.leadRating === 'number' && Number.isFinite(input.leadRating)
+      ? fitScoreToRating10(input.leadRating)
+      : fitScoreToRating10(input.fitScore, 5);
+  if (input.secondaryChannel) {
+    const isLongForm = LONG_FORM_OUTREACH_CHANNELS.has(input.secondaryChannel.toLowerCase());
+    return isLongForm && effectiveRating >= 8 ? 'flagship' : 'standard';
+  }
+  return effectiveRating >= 8 ? 'flagship' : 'standard';
+}
+
+/**
+ * Personalization Agent (Agent 3 — Quality/Cost Sweet Spot):
+ * - paid: Gemini 2.5 Flash for Strategist (Model 1) on every lead;
+ *         OpenAI GPT-4o (flagship) for High-Fit (8–10) leads & feedback rewrites,
+ *         OpenAI GPT-4o Mini (standard) for Medium-Fit (1–7) template drafts & short social DMs;
+ *         both silently falling back to free Groq personalization pool.
+ *         Explicit `PAID_OPENAI_MODEL` env override always takes precedence.
  * - free: Groq personalization pool for both models
  */
 export function resolvePersonalizationProviders(
@@ -355,6 +411,7 @@ export function resolvePersonalizationProviders(
   options?: {
     strategistModel?: string;
     writerModel?: string;
+    writerQualityTier?: WriterQualityTier;
     requestedModel?: string | ModelRegistryEntry | null;
     env?: EnvMap;
   },
@@ -382,7 +439,14 @@ export function resolvePersonalizationProviders(
       requestedDef && requestedDef.tier === 'paid' && requestedDef.provider !== 'perplexity'
         ? buildRequestedProvider(requestedDef, 'paid', env, { pool: 'personalization' })
         : null;
-    const openAIWriter = requestedWriter ?? buildOpenAIProvider(env, env.PAID_OPENAI_MODEL);
+    const explicitOpenAiOverride = trimKey(env.PAID_OPENAI_MODEL);
+    const qualityTier: WriterQualityTier = options?.writerQualityTier ?? 'flagship';
+    const tieredOpenAiModel =
+      explicitOpenAiOverride ||
+      (qualityTier === 'standard'
+        ? trimKey(env.PAID_OPENAI_STANDARD_MODEL) || DEFAULT_PAID_STANDARD_WRITER_MODEL_ID
+        : DEFAULT_OPENAI_MODEL);
+    const openAIWriter = requestedWriter ?? buildOpenAIProvider(env, tieredOpenAiModel);
 
     const strategistProvider: LLMProvider = geminiStrategist
       ? new FallbackLLMProvider({
@@ -405,6 +469,7 @@ export function resolvePersonalizationProviders(
         event: 'ai.provider_selected',
         tier,
         task: 'personalization',
+        writerQualityTier: qualityTier,
         strategistProvider: strategistProvider.name,
         strategistModel: strategistProvider.model ?? null,
         writerProvider: writerProvider.name,

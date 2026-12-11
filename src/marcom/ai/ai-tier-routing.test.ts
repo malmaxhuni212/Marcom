@@ -11,6 +11,7 @@ import {
   resolveBriefAnalyzerProvider,
   resolvePersonalizationProviders,
   resolveResearchProviders,
+  selectWriterQualityTier,
 } from './provider-factory';
 import { parsePaidAllowlistEmails, resolveAiTierForActor } from './tier';
 
@@ -81,12 +82,32 @@ test('Provider factory maps paid tier to Gemini/Perplexity/OpenAI and keeps free
   const paidBrief = resolveBriefAnalyzerProvider('paid', { env: PAID_ENV });
   assert.equal(paidBrief.name, 'gemini');
 
+  // Sweet Spot paid research: Perplexity live web search + Gemini 2.5 Flash extraction LLM
   const paidResearch = resolveResearchProviders('paid', { env: PAID_ENV });
-  assert.equal(paidResearch.llmProvider.name, 'perplexity');
-  assert.equal(paidResearch.llmProvider.model, 'sonar-pro');
+  assert.equal(paidResearch.llmProvider.name, 'gemini');
+  assert.equal(paidResearch.llmProvider.model, 'gemini-2.5-flash');
   assert.equal(paidResearch.searchProvider.key, 'perplexity');
 
-  // When PERPLEXITY_API_KEY is missing, paid research LLM falls back to Gemini
+  // When GEMINI_API_KEY is missing, paid research LLM falls back cleanly to Perplexity Sonar ($1/$1)
+  const perplexityOnlyResearch = resolveResearchProviders('paid', {
+    env: {
+      PERPLEXITY_API_KEY: 'test-perplexity-key',
+      SEARCH_PROVIDER: 'exa',
+      EXA_API_KEY: 'test-exa-key',
+    },
+  });
+  assert.equal(perplexityOnlyResearch.llmProvider.name, 'perplexity');
+  assert.equal(perplexityOnlyResearch.llmProvider.model, 'sonar');
+  assert.equal(perplexityOnlyResearch.searchProvider.key, 'perplexity');
+
+  // Explicit PAID_PERPLEXITY_RESEARCH_MODEL override still takes precedence over Gemini
+  const overridePerplexityResearch = resolveResearchProviders('paid', {
+    env: { ...PAID_ENV, PAID_PERPLEXITY_RESEARCH_MODEL: 'sonar-pro' },
+  });
+  assert.equal(overridePerplexityResearch.llmProvider.name, 'perplexity');
+  assert.equal(overridePerplexityResearch.llmProvider.model, 'sonar-pro');
+
+  // When PERPLEXITY_API_KEY is missing, paid research LLM uses Gemini and search falls back to Exa
   const geminiOnlyResearch = resolveResearchProviders('paid', {
     env: {
       GEMINI_API_KEY: 'test-gemini-key',
@@ -97,9 +118,40 @@ test('Provider factory maps paid tier to Gemini/Perplexity/OpenAI and keeps free
   assert.equal(geminiOnlyResearch.llmProvider.name, 'gemini');
   assert.equal(geminiOnlyResearch.searchProvider.key, 'exa');
 
-  const paidPersonalization = resolvePersonalizationProviders('paid', { env: PAID_ENV });
-  assert.equal(paidPersonalization.strategistProvider.name, 'gemini');
-  assert.equal(paidPersonalization.writerProvider.name, 'openai');
+  // Sweet Spot paid personalization: flagship (8-10 / rewrites) -> gpt-4o, standard (1-7 / social DMs) -> gpt-4o-mini
+  const flagshipPersonalization = resolvePersonalizationProviders('paid', {
+    env: PAID_ENV,
+    writerQualityTier: 'flagship',
+  });
+  assert.equal(flagshipPersonalization.strategistProvider.name, 'gemini');
+  assert.equal(flagshipPersonalization.writerProvider.name, 'openai');
+  assert.equal(flagshipPersonalization.writerProvider.model, 'gpt-4o');
+
+  const standardPersonalization = resolvePersonalizationProviders('paid', {
+    env: PAID_ENV,
+    writerQualityTier: 'standard',
+  });
+  assert.equal(standardPersonalization.strategistProvider.name, 'gemini');
+  assert.equal(standardPersonalization.writerProvider.name, 'openai');
+  assert.equal(standardPersonalization.writerProvider.model, 'gpt-4o-mini');
+
+  // Explicit PAID_OPENAI_MODEL override always wins even on standard tier
+  const overrideOpenAi = resolvePersonalizationProviders('paid', {
+    env: { ...PAID_ENV, PAID_OPENAI_MODEL: 'gpt-4o' },
+    writerQualityTier: 'standard',
+  });
+  assert.equal(overrideOpenAi.writerProvider.model, 'gpt-4o');
+
+  // Quality-tier selector rules
+  assert.equal(selectWriterQualityTier({ leadRating: 9 }), 'flagship');
+  assert.equal(selectWriterQualityTier({ leadRating: 8 }), 'flagship');
+  assert.equal(selectWriterQualityTier({ leadRating: 7 }), 'standard');
+  assert.equal(selectWriterQualityTier({ fitScore: 85 }), 'flagship');
+  assert.equal(selectWriterQualityTier({ fitScore: 65 }), 'standard');
+  assert.equal(selectWriterQualityTier({ leadRating: 5, isFeedbackRewrite: true }), 'flagship');
+  assert.equal(selectWriterQualityTier({ leadRating: 10, secondaryChannel: 'linkedin' }), 'standard');
+  assert.equal(selectWriterQualityTier({ leadRating: 9, secondaryChannel: 'email' }), 'flagship');
+  assert.equal(selectWriterQualityTier({ leadRating: 6, secondaryChannel: 'email' }), 'standard');
 
   // Free tier NEVER touches paid providers even when paid keys are set in env
   const freeBrief = resolveBriefAnalyzerProvider('free', { env: PAID_ENV });
@@ -128,7 +180,7 @@ test('Provider factory maps paid tier to Gemini/Perplexity/OpenAI and keeps free
   };
   assert.equal(resolveBriefAnalyzerProvider('paid', { env: paidOnlyEnv }).name, 'gemini');
   const paidOnlyResearch = resolveResearchProviders('paid', { env: paidOnlyEnv });
-  assert.equal(paidOnlyResearch.llmProvider.name, 'perplexity');
+  assert.equal(paidOnlyResearch.llmProvider.name, 'gemini');
   assert.equal(paidOnlyResearch.searchProvider.key, 'perplexity');
   assert.equal(resolvePersonalizationProviders('paid', { env: paidOnlyEnv }).writerProvider.name, 'openai');
 });
@@ -422,7 +474,7 @@ test('Netlify worker safety: tier.ts does not import next/server and Gemini 2.5 
   assert.equal(genConfig?.thinkingConfig?.thinkingBudget, 0);
 });
 
-test('PerplexityProvider formats research LLM requests with sonar-pro and retries without disable_search on 400', async () => {
+test('PerplexityProvider defaults to cost-optimized sonar and retries without disable_search on 400', async () => {
   const { PerplexityProvider } = await import('../llm/perplexity-provider');
   const calls: Array<{ auth: string; body: Record<string, unknown> }> = [];
   const provider = new PerplexityProvider({
@@ -451,7 +503,208 @@ test('PerplexityProvider formats research LLM requests with sonar-pro and retrie
   assert.equal(text, '{"candidates":[{"name":"Test Press"}]}');
   assert.equal(calls.length, 2);
   assert.equal(calls[0]?.auth, 'Bearer secret-pplx-llm-key');
-  assert.equal(calls[0]?.body.model, 'sonar-pro');
+  assert.equal(calls[0]?.body.model, 'sonar');
   assert.equal(calls[0]?.body.disable_search, true);
   assert.equal(calls[1]?.body.disable_search, undefined);
+});
+
+test('Research Agent skips redundant paid organisation contact searches when $0 direct website scrape finds a verified email', async () => {
+  const { runResearchAgent } = await import('../agents/research/agent');
+  const { InMemoryStore } = await import('../memory/store');
+
+  const emptyStore = new InMemoryStore({
+    lunim: [],
+    projects: [],
+    prospects: [],
+    relationships: [],
+    decisions: [],
+    learnings: [],
+  });
+
+  const searchQueries: string[] = [];
+  const fakeSearch: SearchProvider = {
+    key: 'perplexity',
+    capabilities: () => ({ maximumResults: 10, supportsDomainFilters: true, supportsCategory: false }),
+    async search(req) {
+      searchQueries.push(req.query);
+      return {
+        providerKey: 'perplexity',
+        providerRequestId: `req-${searchQueries.length}`,
+        query: req.query,
+        candidates: [
+          {
+            providerResultId: 'c1',
+            url: 'https://indiepoetrypress.co.uk',
+            title: 'Indie Poetry Press — Independent Publisher',
+            author: null,
+            publishedAt: null,
+            text: 'Indie Poetry Press publishes debut poetry pamphlets in the UK.',
+            highlights: ['Independent UK poetry publisher'],
+            score: 0.95,
+          },
+        ],
+        latencyMs: 15,
+        usage: { requests: 1, estimatedCostUsd: 0.005 },
+        warnings: [],
+      };
+    },
+  };
+
+  const fakeLlm: LLMProvider = {
+    name: 'gemini',
+    model: 'gemini-2.5-flash',
+    async complete() {
+      return JSON.stringify({
+        name: 'Indie Poetry Press',
+        entity_kind: 'organisation',
+        identity_verified: true,
+        role: null,
+        organisation: 'Indie Poetry Press',
+        country: 'UK',
+        location: 'London',
+        websites: [{ url: 'https://indiepoetrypress.co.uk', type: 'company', title: 'Indie Poetry Press' }],
+        social_profiles: [],
+        public_contact: [
+          {
+            kind: 'email',
+            value: 'editors@indiepoetrypress.co.uk',
+            is_professional: true,
+            source_ids: ['S1'],
+            confidence: 'verified',
+          },
+        ],
+        key_contacts: [],
+        background: ['Independent UK poetry publisher'],
+        work_and_projects: ['Publishes debut poetry pamphlets in the UK'],
+        achievements: [],
+        industry_activity: [],
+        criteria: [],
+        evidence: [
+          {
+            claim: 'Publishes debut poetry pamphlets in the UK',
+            field: 'work_and_projects',
+            sources: ['S1'],
+            confidence: 'high',
+            quote: 'Publishes debut poetry pamphlets in the UK',
+          },
+        ],
+        sources: [{ id: 'S1', url: 'https://indiepoetrypress.co.uk/contact', title: 'Contact', type: 'website' }],
+        unknowns: [],
+        contradictions: [],
+        fit_score: 9,
+        fit_rationale: 'Direct independent UK poetry press match.',
+        summary: 'Independent UK poetry publisher.',
+        confidence: 'high',
+      });
+    },
+  };
+
+  const brief = {
+    schema_version: '1.0',
+    project: {
+      name: 'Maya Poetry Book Awards 2027',
+      description: 'International poetry book awards for indie poets and small presses.',
+      primary_objective: 'Partner with independent poetry presses.',
+      secondary_objectives: [],
+      timeline: null,
+      notes: [],
+    },
+    targets: [
+      {
+        id: 't1',
+        target_type: 'Small Poetry Presses',
+        entity_kind: 'organisation' as const,
+        description: 'Independent poetry publishers',
+        priority: 'primary' as const,
+        geography: ['UK'],
+        qualification_criteria: [{ text: 'Publishes independent poetry books', needs_operational_definition: false }],
+        exclusion_criteria: [],
+      },
+    ],
+    outreach: {
+      objectives: ['Invite press partnership'],
+      preferred_channels: ['email'],
+      tone: 'warm',
+      key_messages: [],
+      constraints: [],
+    },
+    research: {
+      required_fields: ['email', 'website'],
+      preferred_source_types: ['official websites'],
+      evidence_requirements: [],
+      verification_requirements: [],
+      search_settings: {
+        keywords: ['independent poetry press'],
+        excluded_sources: [],
+        preferred_sources: [],
+      },
+    },
+    database: { fields: [] },
+    human_review_items: [],
+    unknowns_requiring_confirmation: [],
+    ambiguities: [],
+    conflicts: [],
+    confidence: 'high' as const,
+  } as unknown as Parameters<typeof runResearchAgent>[0]['brief'];
+
+  const entry = await runResearchAgent({
+    projectId: 'proj-sweet-spot-test',
+    brief,
+    targetId: 't1',
+    seed: {
+      name: 'Indie Poetry Press',
+      entity_kind: 'organisation',
+      website: 'https://indiepoetrypress.co.uk',
+    },
+    store: emptyStore,
+    searchProvider: fakeSearch,
+    llmProvider: fakeLlm,
+    directFetch: async () => ({
+      pages: [
+        {
+          url: 'https://indiepoetrypress.co.uk/contact',
+          title: 'Contact — Indie Poetry Press',
+          text: 'Publishes debut poetry pamphlets in the UK. Reach our editorial desk at editors@indiepoetrypress.co.uk.',
+          emails: ['editors@indiepoetrypress.co.uk'],
+          socialUrls: [],
+          retrievedAt: new Date().toISOString(),
+        },
+      ],
+      combinedText: 'Publishes debut poetry pamphlets in the UK. Reach our editorial desk at editors@indiepoetrypress.co.uk.',
+      emails: ['editors@indiepoetrypress.co.uk'],
+      socialUrls: [],
+      fetchedOk: true,
+    }),
+  });
+
+  // Only 1 paid search ran (primary) — the 2 extra paid org contact searches were skipped because $0 direct scrape found the email!
+  assert.equal(searchQueries.length, 1);
+  assert.ok(
+    entry.record.public_contact.some((c) => c.kind === 'email' && c.value === 'editors@indiepoetrypress.co.uk'),
+  );
+
+  // When direct scrape finds NO email, contact searches STILL run so contact coverage is never lost
+  searchQueries.length = 0;
+  await runResearchAgent({
+    projectId: 'proj-sweet-spot-test',
+    brief,
+    targetId: 't1',
+    seed: {
+      name: 'Indie Poetry Press',
+      entity_kind: 'organisation',
+      website: 'https://indiepoetrypress.co.uk',
+    },
+    store: emptyStore,
+    searchProvider: fakeSearch,
+    llmProvider: fakeLlm,
+    directFetch: async () => ({
+      pages: [],
+      combinedText: '',
+      emails: [],
+      socialUrls: [],
+      fetchedOk: false,
+      skipReason: 'Blocked',
+    }),
+  });
+  assert.equal(searchQueries.length, 3);
 });

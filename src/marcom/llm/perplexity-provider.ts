@@ -1,7 +1,7 @@
 import type { LLMProvider, LLMRequest } from './provider';
 
 const PERPLEXITY_CHAT_URL = 'https://api.perplexity.ai/chat/completions';
-export const DEFAULT_PERPLEXITY_RESEARCH_MODEL = 'sonar-pro';
+export const DEFAULT_PERPLEXITY_RESEARCH_MODEL = 'sonar';
 const DEFAULT_PERPLEXITY_TIMEOUT_MS = 35_000;
 
 export interface PerplexityProviderOptions {
