@@ -15,7 +15,7 @@ import PlatformWorkflowVisualizer from './PlatformWorkflowVisualizer';
 import { initials } from './format';
 
 const PRIMARY_NAV = [
-  { href: '/', label: 'Today', icon: 'home' as const },
+  { href: '/', label: 'Home', icon: 'home' as const },
   { href: '/prospects', label: 'Prospects', icon: 'list' as const, badge: true },
 ];
 
