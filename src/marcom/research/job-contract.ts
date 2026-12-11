@@ -11,6 +11,8 @@ export const ResearchJobPayloadSchema = z.strictObject({
   searchPlanVersionId: z.uuid(),
   targetId: z.string().trim().min(1).max(100),
   requestedCount: z.number().int().min(1).max(50),
+  /** Authenticated user who triggered the job — enforces paid-model entitlement even on shared campaigns. */
+  requestedByUserId: z.uuid().optional(),
 });
 
 export type ResearchJobPayload = z.infer<typeof ResearchJobPayloadSchema>;
@@ -27,6 +29,8 @@ export const ImportWaterfallJobPayloadSchema = z.strictObject({
   autoEmailMinFit: z.number().int().min(7).max(100).default(7),
   autoDeepResearch: z.boolean().default(false),
   autoDeepResearchMinFit: z.number().int().min(7).max(100).default(7),
+  /** Authenticated user who triggered the job — enforces paid-model entitlement even on shared campaigns. */
+  requestedByUserId: z.uuid().optional(),
 });
 
 export type ImportWaterfallJobPayload = z.infer<typeof ImportWaterfallJobPayloadSchema>;

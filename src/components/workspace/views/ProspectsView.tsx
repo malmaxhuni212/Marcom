@@ -691,6 +691,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     setGlobalSearch,
     isGuest,
     guestQuota,
+    canUsePaidModels,
   } = useWorkspace();
 
   const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
@@ -2934,9 +2935,17 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                   <button
                                     type="button"
                                     aria-label={`More research for ${name}`}
-                                    title="Run more research so MARCOM can classify this lead as High fit, Medium fit, or Low fit"
-                                    disabled={researchRun?.status === 'running'}
+                                    title={
+                                      !isGuest && !canUsePaidModels
+                                        ? 'Deep research requires paid model access approved by an admin'
+                                        : 'Run more research so MARCOM can classify this lead as High fit, Medium fit, or Low fit'
+                                    }
+                                    disabled={
+                                      researchRun?.status === 'running' ||
+                                      (!isGuest && !canUsePaidModels)
+                                    }
                                     onClick={async () => {
+                                      if (!isGuest && !canUsePaidModels) return;
                                       setActionError(null);
                                       try {
                                         if (!isGuest) {
@@ -2954,9 +2963,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                         setActionError((err as Error).message);
                                       }
                                     }}
-                                    className="inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[#3B3577] bg-[#211E3A] px-2.5 text-xs font-semibold text-[#CFC8FF] transition hover:bg-[#2B2752] disabled:opacity-50"
+                                    className="inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[#3B3577] bg-[#211E3A] px-2.5 text-xs font-semibold text-[#CFC8FF] transition hover:bg-[#2B2752] disabled:cursor-not-allowed disabled:opacity-50"
                                   >
-                                    <Icon name="search" size={13} />
+                                    <Icon name={!isGuest && !canUsePaidModels ? 'lock' : 'search'} size={13} />
                                     More research
                                   </button>
                                   <button

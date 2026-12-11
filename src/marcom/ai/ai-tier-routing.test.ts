@@ -708,3 +708,82 @@ test('Research Agent skips redundant paid organisation contact searches when $0 
   });
   assert.equal(searchQueries.length, 3);
 });
+
+test('Paid-model lockdown: Stage 4 deep research requires admin-approved paid access and background jobs bind to requestedByUserId', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const {
+    ImportWaterfallJobPayloadSchema,
+    ResearchJobPayloadSchema,
+  } = await import('../research/job-contract');
+  const { resolveUserAiEntitlement } = await import('./tier');
+
+  const collaboratorUserId = '30000000-0000-4000-8000-000000000099';
+  const planId = '40000000-0000-4000-8000-000000000011';
+
+  // Job payload schemas preserve requestedByUserId for shared-project background entitlement checks
+  const researchPayload = ResearchJobPayloadSchema.parse({
+    schemaVersion: 1,
+    batchId: 'batch-1',
+    batchNumber: 1,
+    searchPlanVersionId: planId,
+    targetId: 't1',
+    requestedCount: 10,
+    requestedByUserId: collaboratorUserId,
+  });
+  assert.equal(researchPayload.requestedByUserId, collaboratorUserId);
+
+  const waterfallPayload = ImportWaterfallJobPayloadSchema.parse({
+    schemaVersion: 1,
+    mode: 'import_waterfall',
+    batchId: 'batch-2',
+    batchNumber: 2,
+    searchPlanVersionId: planId,
+    targetId: 't1',
+    requestedCount: 50,
+    autoFindEmails: false,
+    autoEmailMinFit: 7,
+    autoDeepResearch: false,
+    autoDeepResearchMinFit: 7,
+    requestedByUserId: collaboratorUserId,
+  });
+  assert.equal(waterfallPayload.requestedByUserId, collaboratorUserId);
+
+  // Even when a shared campaign belongs to LOCAL_WORKSPACE_ID (admin workspace), resolving entitlement
+  // with requestedByUserId strictly denies paid models to an unapproved collaborator.
+  const collaboratorEntitlement = await resolveUserAiEntitlement({
+    isGuest: false,
+    actor: {
+      workspaceId: LOCAL_WORKSPACE_ID,
+      userId: collaboratorUserId,
+      membershipId: LOCAL_MEMBERSHIP_ID,
+    },
+    userEmail: 'unapproved.collaborator@example.com',
+    env: {},
+  });
+  assert.equal(collaboratorEntitlement.canUsePaidModels, false);
+  assert.equal(collaboratorEntitlement.tier, 'free');
+
+  // Verify Stage 4 deep research is gated with 403 on import-leads, enrich-leads, and job-runner
+  const importRoute = readFileSync(
+    join(process.cwd(), 'src', 'app', 'api', 'projects', '[id]', 'import-leads', 'route.ts'),
+    'utf8',
+  );
+  assert.match(importRoute, /autoDeepResearch && !modelGate\.entitlement\.canUsePaidModels/);
+  assert.match(importRoute, /requestedByUserId:\s*callerActor\.userId/);
+
+  const enrichRoute = readFileSync(
+    join(process.cwd(), 'src', 'app', 'api', 'projects', '[id]', 'enrich-leads', 'route.ts'),
+    'utf8',
+  );
+  assert.match(enrichRoute, /mode === 'deep_research' && !modelGate\.entitlement\.canUsePaidModels/);
+  assert.match(enrichRoute, /requestedByUserId:\s*callerActor\.userId/);
+
+  const jobRunner = readFileSync(
+    join(process.cwd(), 'src', 'marcom', 'research', 'job-runner.ts'),
+    'utf8',
+  );
+  assert.match(jobRunner, /wf\.requestedByUserId/);
+  assert.match(jobRunner, /claimed\.payload\.requestedByUserId/);
+  assert.match(jobRunner, /PAID_MODEL_FORBIDDEN/);
+});

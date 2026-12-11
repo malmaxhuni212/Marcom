@@ -25,6 +25,8 @@ const EnrichLeadsRequestSchema = z.object({
   mode: z.enum(['find_emails', 'deep_research']),
   record_ids: z.array(z.string().trim().min(1).max(200)).min(1).max(200),
   force: z.boolean().optional().default(false),
+  model: z.string().trim().min(1).max(120).optional(),
+  aiTier: z.enum(['free', 'paid']).optional(),
 });
 
 async function runLocalWorkerLoop(jobId: string): Promise<void> {
@@ -72,13 +74,25 @@ export async function POST(request: Request, { params }: RouteContext) {
     );
   }
 
+  const callerActor = access.authenticatedActor ?? access.actor;
   const modelGate = await enforceRequestedModelAccess({
     isGuest: access.isGuest,
-    actor: access.authenticatedActor ?? access.actor,
+    actor: callerActor,
+    requestedModel: parsed.data.model,
+    requestedTier: parsed.data.aiTier,
   });
   if (!modelGate.ok) return modelGate.response;
 
   const { mode, record_ids: requestedIds, force } = parsed.data;
+  if (mode === 'deep_research' && !modelGate.entitlement.canUsePaidModels) {
+    return NextResponse.json(
+      {
+        error: 'Deep research requires paid model access approved by an admin.',
+        code: 'paid_model_forbidden',
+      },
+      { status: 403 },
+    );
+  }
   const existing = await listResearch(access.actor, campaignId);
   const byId = new Map(existing.map((entry) => [entry.record.record_id, entry]));
 
@@ -117,6 +131,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       idempotencyKey,
       items: targetEntries.map((entry) => ({ stage, recordId: entry.record.record_id })),
       searchProvider: modelGate.effectiveTier === 'paid' ? 'perplexity' : 'exa',
+      requestedByUserId: callerActor.userId,
     });
   } catch (error) {
     if (error instanceof ResearchJobIdempotencyConflictError) {

@@ -276,6 +276,7 @@ export async function POST(request: Request, { params }: RouteContext) {
   let queued;
   try {
     const batch = await getNextBatchInfo(access.actor, campaignId);
+    const requestedByUserId = (access.authenticatedActor ?? access.actor).userId;
     queued = await enqueueResearchRun(
       access.actor,
       campaignId,
@@ -284,6 +285,8 @@ export async function POST(request: Request, { params }: RouteContext) {
       targetId,
       idempotencyKey,
       searchProviderLabel,
+      undefined,
+      requestedByUserId,
     );
   } catch (error) {
     if (error instanceof ResearchJobIdempotencyConflictError) {

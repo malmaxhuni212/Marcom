@@ -402,6 +402,7 @@ export async function enqueueResearchRun(
   idempotencyKey: string,
   searchProvider: string,
   database: MarcomDatabase = getDatabase(),
+  requestedByUserId?: string,
 ): Promise<EnqueuedResearchRun> {
   if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 50) {
     throw new Error('Research requested count must be between 1 and 50.');
@@ -448,6 +449,7 @@ export async function enqueueResearchRun(
       searchPlanVersionId: plan.id,
       targetId,
       requestedCount,
+      ...(requestedByUserId ? { requestedByUserId } : {}),
     });
     await transaction.insert(jobs).values({
       id: jobId,
@@ -518,6 +520,7 @@ export async function enqueueImportWaterfallRun(
     autoDeepResearchMinFit?: number;
     duplicatesSkipped?: number;
     searchProvider?: string;
+    requestedByUserId?: string;
   },
   database: MarcomDatabase = getDatabase(),
 ): Promise<EnqueuedResearchRun> {
@@ -563,9 +566,10 @@ export async function enqueueImportWaterfallRun(
       targetId: options.targetId,
       requestedCount,
       autoFindEmails: Boolean(options.autoFindEmails),
-      autoEmailMinFit: options.autoEmailMinFit ?? 65,
+      autoEmailMinFit: options.autoEmailMinFit ?? 7,
       autoDeepResearch: Boolean(options.autoDeepResearch),
-      autoDeepResearchMinFit: options.autoDeepResearchMinFit ?? 60,
+      autoDeepResearchMinFit: options.autoDeepResearchMinFit ?? 7,
+      ...(options.requestedByUserId ? { requestedByUserId: options.requestedByUserId } : {}),
     });
 
     const startMessage =

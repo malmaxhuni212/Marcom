@@ -251,6 +251,9 @@ export async function claimResearchJob(
           searchPlanVersionId: importPayload!.searchPlanVersionId,
           targetId: importPayload!.targetId,
           requestedCount: Math.min(50, importPayload!.requestedCount),
+          ...(importPayload!.requestedByUserId
+            ? { requestedByUserId: importPayload!.requestedByUserId }
+            : {}),
         }
       : ResearchJobPayloadSchema.parse(row.job.payload);
 

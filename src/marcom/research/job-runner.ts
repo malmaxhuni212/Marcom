@@ -5,7 +5,7 @@ import {
   resolveImportTriageProvider,
   resolveResearchProviders,
 } from '@/marcom/ai/provider-factory';
-import { resolveAiTierForActor } from '@/marcom/ai/tier';
+import { resolveUserAiEntitlement } from '@/marcom/ai/tier';
 import { createServerMemoryStore } from '@/marcom/memory/server-store';
 import type { ProspectSeed } from '@/marcom/schemas/research-record';
 import {
@@ -140,10 +140,14 @@ export async function runQueuedResearchJob(jobId: string): Promise<ResearchJobRu
       );
     }
 
-    const aiTier = await resolveAiTierForActor({
+    const entitlementActor = claimed.payload.requestedByUserId
+      ? { ...claimed.actor, userId: claimed.payload.requestedByUserId }
+      : claimed.actor;
+    const entitlement = await resolveUserAiEntitlement({
       isGuest: false,
-      actor: claimed.actor,
+      actor: entitlementActor,
     });
+    const aiTier = entitlement.tier;
     const { llmProvider, searchProvider } = resolveResearchProviders(aiTier, {
       onWait: (seconds) => {
         void heartbeatResearchJob(
@@ -402,10 +406,14 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
       );
     }
 
-    const aiTier = await resolveAiTierForActor({
+    const entitlementActor = wf.requestedByUserId
+      ? { ...claimed.actor, userId: wf.requestedByUserId }
+      : claimed.actor;
+    const entitlement = await resolveUserAiEntitlement({
       isGuest: false,
-      actor: claimed.actor,
+      actor: entitlementActor,
     });
+    const aiTier = entitlement.tier;
     const triageProvider = resolveImportTriageProvider(aiTier, {
       onWait: (seconds) => {
         void heartbeatResearchJob(
@@ -491,6 +499,7 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
           wf.autoFindEmails && !result.hasEmail && result.fitRating10 >= emailMinRating;
         const queueDeepResearch =
           !queueEmailLookup &&
+          entitlement.canUsePaidModels &&
           wf.autoDeepResearch &&
           result.needsDeeperResearch &&
           result.fitRating10 >= deepMinRating;
@@ -578,6 +587,7 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
 
           const shouldDeepResearch =
             wf.mode === 'import_waterfall' &&
+            entitlement.canUsePaidModels &&
             wf.autoDeepResearch &&
             lookup.entry.record.unknowns.some((u) => u.field === 'additional_research') &&
             fitScoreToRating10(lookup.entry.record.fit.score) >= Math.max(7, fitScoreToRating10(wf.autoDeepResearchMinFit, 7));
@@ -609,75 +619,86 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
         }
       }
     } else if (deepItems.length > 0) {
-      // Priority 3: Stage 4 (Selective full Perplexity deep research)
-      const { llmProvider, searchProvider } = resolveResearchProviders(aiTier);
-      const batch = deepItems.slice(0, DEEP_RESEARCH_SLICE_LIMIT);
-      const currentEntries = await listResearch(claimed.actor, claimed.campaignId);
-      const entryById = new Map(currentEntries.map((e) => [e.record.record_id, e]));
-
-      for (const item of batch) {
-        if (Date.now() - sliceStartedAt >= MICRO_BATCH_TIME_BUDGET_MS) break;
-        const existing = item.recordId ? entryById.get(item.recordId) : undefined;
-        if (!existing) {
-          await updateWaterfallJobItem(item.id, { status: 'skipped' });
-          completed += 1;
-          continue;
-        }
-
-        const leadName = existing.record.identity.name ?? existing.seed.name;
-        if (
-          await checkpoint(
-            `Stage 4: Deep researching ${leadName} (${completed} of ${wf.requestedCount} done)…`,
-          )
-        ) {
-          return { status: 'cancelled' };
-        }
-
-        try {
-          const enriched = await runSelectiveDeepResearch({
-            projectId: claimed.campaignId,
-            brief: project.structured_brief,
-            entry: existing,
-            store,
-            searchProvider,
-            llmProvider,
-            existingEntries: currentEntries,
-            personalizationSettings,
-            onProgress: (msg) => {
-              void heartbeatResearchJob(
-                claimed.jobId,
-                claimed.leaseOwner,
-                buildState(`Stage 4 [${completed}/${wf.requestedCount}]: ${msg}`),
-              ).catch((error) => {
-                heartbeatFailure = error;
-              });
-            },
-          });
-          const saved = await saveResearch(
-            claimed.actor,
-            claimed.campaignId,
-            claimed.researchRunId,
-            enriched,
-            undefined,
-            { sourceMethod: 'provider', incrementJobCompleted: false },
-          );
-          if (!saved) return { status: 'cancelled' };
-
-          await updateWaterfallJobItem(item.id, {
-            status: 'completed',
-            result: { recordId: enriched.record.record_id, fitScore: enriched.record.fit.score },
-          });
-          completed += 1;
-        } catch (error) {
-          if (error instanceof ResearchJobLeaseLostError) throw error;
-          safeResearchLog('import.stage4_deep_research.failed', error);
-          const failure = toSafeResearchFailure(error);
+      // Priority 3: Stage 4 (Selective deep research — strictly requires admin-approved paid model access)
+      if (!entitlement.canUsePaidModels) {
+        for (const item of deepItems) {
           await updateWaterfallJobItem(item.id, {
             status: 'failed',
-            errorCategory: failure.code,
-            errorDetail: failure.message,
+            errorCategory: 'PAID_MODEL_FORBIDDEN',
+            errorDetail: 'Deep research requires paid model access approved by an admin.',
           });
           failed += 1;
+        }
+      } else {
+        const { llmProvider, searchProvider } = resolveResearchProviders(aiTier);
+        const batch = deepItems.slice(0, DEEP_RESEARCH_SLICE_LIMIT);
+        const currentEntries = await listResearch(claimed.actor, claimed.campaignId);
+        const entryById = new Map(currentEntries.map((e) => [e.record.record_id, e]));
+
+        for (const item of batch) {
+          if (Date.now() - sliceStartedAt >= MICRO_BATCH_TIME_BUDGET_MS) break;
+          const existing = item.recordId ? entryById.get(item.recordId) : undefined;
+          if (!existing) {
+            await updateWaterfallJobItem(item.id, { status: 'skipped' });
+            completed += 1;
+            continue;
+          }
+
+          const leadName = existing.record.identity.name ?? existing.seed.name;
+          if (
+            await checkpoint(
+              `Stage 4: Deep researching ${leadName} (${completed} of ${wf.requestedCount} done)…`,
+            )
+          ) {
+            return { status: 'cancelled' };
+          }
+
+          try {
+            const enriched = await runSelectiveDeepResearch({
+              projectId: claimed.campaignId,
+              brief: project.structured_brief,
+              entry: existing,
+              store,
+              searchProvider,
+              llmProvider,
+              existingEntries: currentEntries,
+              personalizationSettings,
+              onProgress: (msg) => {
+                void heartbeatResearchJob(
+                  claimed.jobId,
+                  claimed.leaseOwner,
+                  buildState(`Stage 4 [${completed}/${wf.requestedCount}]: ${msg}`),
+                ).catch((error) => {
+                  heartbeatFailure = error;
+                });
+              },
+            });
+            const saved = await saveResearch(
+              claimed.actor,
+              claimed.campaignId,
+              claimed.researchRunId,
+              enriched,
+              undefined,
+              { sourceMethod: 'provider', incrementJobCompleted: false },
+            );
+            if (!saved) return { status: 'cancelled' };
+
+            await updateWaterfallJobItem(item.id, {
+              status: 'completed',
+              result: { recordId: enriched.record.record_id, fitScore: enriched.record.fit.score },
+            });
+            completed += 1;
+          } catch (error) {
+            if (error instanceof ResearchJobLeaseLostError) throw error;
+            safeResearchLog('import.stage4_deep_research.failed', error);
+            const failure = toSafeResearchFailure(error);
+            await updateWaterfallJobItem(item.id, {
+              status: 'failed',
+              errorCategory: failure.code,
+              errorDetail: failure.message,
+            });
+            failed += 1;
+          }
         }
       }
     }

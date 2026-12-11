@@ -54,6 +54,7 @@ export default function ImportLeadsDialog() {
     startLeadImport,
     researchRun,
     isGuest,
+    canUsePaidModels,
   } = useWorkspace();
 
   const targets = bundle?.project.structured_brief?.targets ?? [];
@@ -166,7 +167,7 @@ export default function ImportLeadsDialog() {
         skipDuplicates,
         autoFindEmails,
         autoEmailMinFit,
-        autoDeepResearch,
+        autoDeepResearch: canUsePaidModels ? autoDeepResearch : false,
         autoDeepResearchMinFit,
       });
       if (ok) {
@@ -415,7 +416,7 @@ export default function ImportLeadsDialog() {
             </span>
             <span className="text-[11px] text-[#8A909C]">
               {leadsToProcess > 0
-                ? `Stages 1–2: ~${estBatches} batched call${estBatches === 1 ? '' : 's'} (~$${estLowCost.toFixed(2)})`
+                ? `Stages 1–2: ~${estBatches} batched call${estBatches === 1 ? '' : 's'} (${canUsePaidModels ? `~$${estLowCost.toFixed(2)}` : '$0 free tier'})`
                 : 'Low-spend tiered enrichment'}
             </span>
           </div>
@@ -469,25 +470,46 @@ export default function ImportLeadsDialog() {
             )}
           </div>
 
-          {/* Stage 4 Toggle (Unchecked by default — targets ONLY promising leads needing more info to stamp quality) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#22262E] bg-[#141720] px-3.5 py-2.5">
-            <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+          {/* Stage 4 Toggle (Unchecked by default — strictly requires admin-approved paid model access) */}
+          <div
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 ${
+              canUsePaidModels
+                ? 'border-[#22262E] bg-[#141720]'
+                : 'border-[#3A311E] bg-[#141317] opacity-80'
+            }`}
+          >
+            <label
+              className={`flex items-start gap-2.5 text-xs ${
+                canUsePaidModels ? 'cursor-pointer' : 'cursor-not-allowed'
+              }`}
+            >
               <input
                 type="checkbox"
-                checked={autoDeepResearch}
-                onChange={(e) => setAutoDeepResearch(e.target.checked)}
-                className="mt-0.5 h-4 w-4 accent-[#5ED3DF]"
+                checked={canUsePaidModels ? autoDeepResearch : false}
+                disabled={!canUsePaidModels}
+                onChange={(e) => {
+                  if (!canUsePaidModels) return;
+                  setAutoDeepResearch(e.target.checked);
+                }}
+                className="mt-0.5 h-4 w-4 accent-[#5ED3DF] disabled:cursor-not-allowed"
               />
               <span className="flex flex-col gap-0.5">
-                <span className="font-semibold text-[#F1F2F4]">
-                  Stage 4 · Research promising leads needing more info (optional)
+                <span className="flex flex-wrap items-center gap-2 font-semibold text-[#F1F2F4]">
+                  <span>Stage 4 · Research promising leads needing more info (optional)</span>
+                  {!canUsePaidModels && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#4A3B17] bg-[#231D10] px-2 py-0.5 text-[10px] font-semibold text-[#F2C36B]">
+                      <Icon name="lock" size={10} /> Paid models only · Admin approval required
+                    </span>
+                  )}
                 </span>
                 <span className="text-[11px] text-[#8A909C]">
-                  Only researches high-potential leads (or ones similar to top-fit leads) that need a bit more verified detail to stamp their quality — skips already-detailed leads and low-fit leads.
+                  {canUsePaidModels
+                    ? 'Only researches high-potential leads (or ones similar to top-fit leads) that need a bit more verified detail to stamp their quality — skips already-detailed leads and low-fit leads.'
+                    : 'Requires admin-approved paid model access. Ask your system admin to enable paid models for your account to unlock deeper research.'}
                 </span>
               </span>
             </label>
-            {autoDeepResearch && (
+            {canUsePaidModels && autoDeepResearch && (
               <label className="flex items-center gap-1.5 text-xs text-[#C9CDD4]">
                 <span>Min Rating ≥</span>
                 <input

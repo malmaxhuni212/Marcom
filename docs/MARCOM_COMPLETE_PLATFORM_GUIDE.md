@@ -5,7 +5,7 @@
 > **Last Updated:** December 11, 2026  
 > **Primary Repository:** `Lunim-Corporate/marcom-automation`  
 > **Live Production Target:** Netlify (`https://marcom-automation.netlify.app/`)  
-> **Test Suite Status:** 143 / 143 automated unit & contract tests passing (`npm test`)
+> **Test Suite Status:** 144 / 144 automated unit & contract tests passing (`npm test`)
 
 ---
 
@@ -114,7 +114,7 @@ MARCOM was built iteratively across distinct engineering milestones:
 | **Free LLM & Search** | Groq, Exa AI | REST APIs (native `fetch`) | `openai/gpt-oss-20b` & `llama-3.3-70b-versatile` via rotating key pools; Exa neural search (`exa`). |
 | **Integrations** | Notion API, Google OAuth 2.0 | REST OAuth 2.0 | Two-way Notion workspace sync; Google Sign-In for individual user accounts. |
 | **Hosting & Async** | Netlify + Background Functions | `netlify/functions/research-worker-background.mts` | Next.js hosting, 15-minute async background workers with HMAC signatures, automated DB migrations on deploy. |
-| **Testing & Linting** | `tsx` + `node:test`, ESLint 9 | `tsx ^4.23.15`, `eslint ^9` | 143 unit/contract tests across 29 files (`npm test`) + PostgreSQL integration suite (`npm run test:integration`). |
+| **Testing & Linting** | `tsx` + `node:test`, ESLint 9 | `tsx ^4.23.15`, `eslint ^9` | 144 unit/contract tests across 29 files (`npm test`) + PostgreSQL integration suite (`npm run test:integration`). |
 
 ### Design System Tokens (`src/app/globals.css`)
 - **Canvas & Surfaces:** Deep dark charcoal palette (`#08080c` background, `#0E1014`–`#171B22` elevated cards, subtle `#22262E` borders).
@@ -169,8 +169,9 @@ MARCOM was built iteratively across distinct engineering milestones:
   - Lists all registered users via `GET /api/v1/admin/users` and lets admins toggle `can_use_paid_models` per user via `PATCH /api/v1/admin/users/[userId]`.
 - **AI Model Access Showcase (`src/components/workspace/AiModelSelectorPanel.tsx` on `/settings`):**
   - Displays a clean read-only showcase of the platform's 7 registered models (with `FREE` vs `PAID` badges and account entitlement status) without exposing manual model switching to end users.
-- **Backend 403 Enforcement (`enforceRequestedModelAccess`):**
-  - Every LLM-invoking API route validates the authenticated actor's PostgreSQL entitlement against the central `MODEL_REGISTRY` (fail-closed: unknown models default to `paid`). Unauthorized requests for paid models or paid tier return `HTTP 403 Forbidden` with `code: "paid_model_forbidden"`.
+- **Backend 403 & Worker Enforcement (`enforceRequestedModelAccess` + `requestedByUserId`):**
+  - Every LLM-invoking API route (`/api/analyze`, `/api/projects/[id]/research`, `/api/projects/[id]/batch-research`, `/api/projects/[id]/import-leads`, `/api/projects/[id]/enrich-leads`, `/api/projects/[id]/personalization`, and guest routes) validates the authenticated caller's PostgreSQL `can_use_paid_models` entitlement against the central `MODEL_REGISTRY` (fail-closed: unknown models default to `paid`). Unauthorized requests for paid models, paid tier, or Stage 4 deep research return `HTTP 403 Forbidden` with `code: "paid_model_forbidden"`.
+  - Background jobs (`research.run.v1` and `research.import_waterfall.v1`) persist `requestedByUserId` in `jobs.payload` so the background worker always resolves paid entitlement against the actual caller — even on shared campaigns owned by an admin.
 
 ---
 
@@ -214,7 +215,7 @@ Designed specifically for analyzing pre-existing lead lists (spreadsheets, CRMs,
   - **Stage 1 — Direct Website Fetch ($0, Always On):** Concurrently fetches up to 6 user-supplied website URLs at a time (homepage + up to one `/contact` or `/about` subpage if text or email is missing). Strictly blocks SSRF/private IPs/localhost, skips walled social gardens (`linkedin.com`, `instagram.com`, `facebook.com`, `x.com`, etc.), caps response size (`260 KB`) and timeout (`5.5s`), and deterministically scrapes verified public emails and social profile links.
   - **Stage 2 — Batched Fit Analysis (Low Cost, Always On):** Evaluates leads in batches of **10 leads per LLM call** (`gemini-2.5-flash` on paid tier with `thinkingBudget: 0`; `Groq` on free tier). Outputs a **1–10 fit rating**, summary, extracted work/projects, rationale, and smart gap flags (`email` missing; `additional_research` only when a lead looks genuinely promising/high-potential yet lacks enough public detail to stamp its quality). Preserves all CSV-supplied emails and links verbatim.
   - **Stage 3 — Optional Targeted Email Lookup (OFF by default):** Runs **1 focused search + 1 cheap verbatim extraction pass** only for imported leads still missing an email after Stage 1 whose rating meets the user-configured minimum threshold (**7–10**, default `7`).
-  - **Stage 4 — Optional Selective Deep Research Verification (OFF by default):** Runs the full Research Agent (Perplexity paid models on paid accounts) strictly for promising leads rated **7–10** (default `7`) that Stage 2 flagged as `needs_deeper_research`, skipping already-detailed leads and low-fit leads. Merges fresh intelligence while never overwriting CSV-supplied emails, URLs, or social profiles.
+  - **Stage 4 — Optional Selective Deep Research Verification (OFF by default, Admin-Approved Paid Models Only):** Strictly locked to users with admin-approved `can_use_paid_models = true` (disabled in `ImportLeadsDialog` & row `More research` button, enforced with `403 Forbidden` on `/import-leads` & `/enrich-leads`, and re-checked in `job-runner.ts`). Runs the full Research Agent strictly for promising leads rated **7–10** (default `7`) that Stage 2 flagged as `needs_deeper_research`, skipping already-detailed leads and low-fit leads while preserving all CSV-supplied emails, URLs, and social profiles.
 - **On-Demand Enrichment (`POST /api/projects/[id]/enrich-leads`):**
   - Users can run Stage 3 (`mode: 'find_emails'`) or Stage 4 (`mode: 'deep_research'`) later on any selected leads (up to 200), or click the row-level **More research** button directly on leads in the `Needs deeper research` waterfall filter.
 
@@ -555,7 +556,7 @@ npm run dev
 Run these commands before committing or opening a pull request:
 
 ```powershell
-npm test              # 143 unit & contract tests (no live AI/search calls required)
+npm test              # 144 unit & contract tests (no live AI/search calls required)
 npm run typecheck     # Strict TypeScript check (tsc --noEmit)
 npm run lint          # ESLint v9 + eslint-config-next
 npm run build         # Production Next.js webpack build check

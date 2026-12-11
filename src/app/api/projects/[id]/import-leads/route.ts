@@ -36,6 +36,8 @@ const ImportLeadsRequestSchema = z.object({
   auto_email_min_fit: z.number().int().min(7).max(100).optional().default(7),
   auto_deep_research: z.boolean().optional().default(false),
   auto_deep_research_min_fit: z.number().int().min(7).max(100).optional().default(7),
+  model: z.string().trim().min(1).max(120).optional(),
+  aiTier: z.enum(['free', 'paid']).optional(),
 });
 
 async function runLocalWorkerLoop(jobId: string): Promise<void> {
@@ -114,9 +116,12 @@ export async function POST(request: Request, { params }: RouteContext) {
     );
   }
 
+  const callerActor = access.authenticatedActor ?? access.actor;
   const modelGate = await enforceRequestedModelAccess({
     isGuest: access.isGuest,
-    actor: access.authenticatedActor ?? access.actor,
+    actor: callerActor,
+    requestedModel: parsed.data.model,
+    requestedTier: parsed.data.aiTier,
   });
   if (!modelGate.ok) return modelGate.response;
 
@@ -129,6 +134,16 @@ export async function POST(request: Request, { params }: RouteContext) {
     auto_deep_research: autoDeepResearch,
     auto_deep_research_min_fit: autoDeepResearchMinFit,
   } = parsed.data;
+
+  if (autoDeepResearch && !modelGate.entitlement.canUsePaidModels) {
+    return NextResponse.json(
+      {
+        error: 'Stage 4 deep research requires paid model access approved by an admin.',
+        code: 'paid_model_forbidden',
+      },
+      { status: 403 },
+    );
+  }
 
   const existingEntries = await listResearch(access.actor, campaignId);
   const existingEmailSet = new Set<string>();
@@ -183,10 +198,11 @@ export async function POST(request: Request, { params }: RouteContext) {
       items: leadsToQueue.map((lead) => ({ stage: 'triage', lead })),
       autoFindEmails,
       autoEmailMinFit: Math.max(7, fitScoreToRating10(autoEmailMinFit, 7)),
-      autoDeepResearch,
+      autoDeepResearch: modelGate.entitlement.canUsePaidModels ? autoDeepResearch : false,
       autoDeepResearchMinFit: Math.max(7, fitScoreToRating10(autoDeepResearchMinFit, 7)),
       duplicatesSkipped,
       searchProvider: 'csv_import',
+      requestedByUserId: callerActor.userId,
     });
   } catch (error) {
     if (error instanceof ResearchJobIdempotencyConflictError) {
