@@ -431,7 +431,7 @@ export default function CampaignConfigurationForm({
               <StringListEditor label="Excluded websites" values={searchSettings.excluded_domains} placeholder="example.org" onChange={(values) => setDraft((current) => ({ ...current, research: { ...current.research, search_settings: { ...current.research.search_settings!, excluded_domains: values } } }))} />
               <div>
                 <label htmlFor="result-limit" className={labelClass}>Default maximum results *</label>
-                <input id="result-limit" type="number" min={1} max={25} className={fieldClass} value={searchSettings.default_result_limit} onChange={(event) => setDraft((current) => ({ ...current, research: { ...current.research, search_settings: { ...current.research.search_settings!, default_result_limit: Number(event.target.value) } } }))} />
+                <input id="result-limit" type="number" min={1} max={50} className={fieldClass} value={searchSettings.default_result_limit} onChange={(event) => setDraft((current) => ({ ...current, research: { ...current.research, search_settings: { ...current.research.search_settings!, default_result_limit: Number(event.target.value) } } }))} />
                 <p className="mt-2 text-xs leading-5 text-white/35">The live provider currently supports a maximum of 25 results per request.</p>
                 {attemptedSubmit && errors.get('research.search_settings.default_result_limit') && <p className="mt-2 text-xs text-red-300">{errors.get('research.search_settings.default_result_limit')}</p>}
               </div>

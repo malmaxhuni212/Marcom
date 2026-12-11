@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { getDatabase, type MarcomDatabase } from '../client';
 import type { ActorContext } from '../local-actor';
 import {
@@ -10,10 +10,15 @@ import {
   workspaceMemberships,
 } from '../schema';
 import {
+  ALL_RESEARCH_JOB_TYPES,
+  IMPORT_WATERFALL_JOB_TYPE,
+  ImportWaterfallJobPayloadSchema,
   readResearchJobProgress,
+  RESEARCH_JOB_TYPE,
   ResearchJobPayloadSchema,
   stripResearchJobCursor,
   toPublicResearchJobStatus,
+  type ImportWaterfallJobPayload,
   type ResearchJobProgress,
 } from '@/marcom/research/job-contract';
 import {
@@ -24,8 +29,8 @@ import {
 } from '@/marcom/research/job-policy';
 import type { SafeResearchFailure } from '@/marcom/research/safe-error';
 import type { ProspectSeed } from '@/marcom/schemas/research-record';
+import type { ImportedLeadInput } from '@/marcom/research/csv-import';
 
-const RESEARCH_JOB_TYPE = 'research.run.v1';
 const TERMINAL_STATUSES = new Set(['completed', 'completed_with_errors', 'failed', 'cancelled']);
 const CLAIMABLE_STATUSES = new Set(['queued', 'retry_scheduled', 'waiting_rate_limit']);
 
@@ -33,14 +38,24 @@ export class ResearchJobLeaseLostError extends Error {}
 
 export interface ClaimedResearchJob {
   jobId: string;
+  jobType: typeof RESEARCH_JOB_TYPE | typeof IMPORT_WATERFALL_JOB_TYPE;
   researchRunId: string;
   campaignId: string;
   actor: ActorContext;
   leaseOwner: string;
   payload: ReturnType<typeof ResearchJobPayloadSchema.parse>;
+  importPayload?: ImportWaterfallJobPayload;
   progress: ResearchJobProgress;
   attemptCount: number;
   maxAttempts: number;
+}
+
+export interface PendingWaterfallItem {
+  id: string;
+  itemKey: string;
+  stage: 'triage' | 'email_lookup' | 'deep_research';
+  lead?: ImportedLeadInput;
+  recordId?: string;
 }
 
 export interface PublicResearchJob {
@@ -73,7 +88,7 @@ export async function getResearchJobStatus(
       eq(jobs.id, jobId),
       eq(jobs.workspaceId, actor.workspaceId),
       eq(jobs.campaignId, campaignId),
-      eq(jobs.jobType, RESEARCH_JOB_TYPE),
+      inArray(jobs.jobType, [...ALL_RESEARCH_JOB_TYPES]),
     ))
     .limit(1);
   if (!row) return null;
@@ -112,7 +127,7 @@ export async function reconcileStaleResearchJob(
         eq(jobs.id, jobId),
         eq(jobs.workspaceId, actor.workspaceId),
         eq(jobs.campaignId, campaignId),
-        eq(jobs.jobType, RESEARCH_JOB_TYPE),
+        inArray(jobs.jobType, [...ALL_RESEARCH_JOB_TYPES]),
       ))
       .for('update', { skipLocked: true })
       .limit(1);
@@ -184,7 +199,7 @@ export async function claimResearchJob(
           eq(workspaceMemberships.workspaceId, jobs.workspaceId),
         ),
       )
-      .where(and(eq(jobs.id, jobId), eq(jobs.jobType, RESEARCH_JOB_TYPE)))
+      .where(and(eq(jobs.id, jobId), inArray(jobs.jobType, [...ALL_RESEARCH_JOB_TYPES])))
       .for('update', { skipLocked: true })
       .limit(1);
     if (!row) return null;
@@ -224,8 +239,24 @@ export async function claimResearchJob(
       })
       .where(eq(jobs.id, jobId));
 
+    const isImportJob = row.job.jobType === IMPORT_WATERFALL_JOB_TYPE;
+    const importPayload = isImportJob
+      ? ImportWaterfallJobPayloadSchema.parse(row.job.payload)
+      : undefined;
+    const basePayload = isImportJob
+      ? {
+          schemaVersion: 1 as const,
+          batchId: importPayload!.batchId,
+          batchNumber: importPayload!.batchNumber,
+          searchPlanVersionId: importPayload!.searchPlanVersionId,
+          targetId: importPayload!.targetId,
+          requestedCount: Math.min(50, importPayload!.requestedCount),
+        }
+      : ResearchJobPayloadSchema.parse(row.job.payload);
+
     return {
       jobId,
+      jobType: isImportJob ? IMPORT_WATERFALL_JOB_TYPE : RESEARCH_JOB_TYPE,
       researchRunId: row.runId,
       campaignId: row.job.campaignId!,
       actor: {
@@ -234,7 +265,8 @@ export async function claimResearchJob(
         membershipId: row.job.createdByMembershipId!,
       },
       leaseOwner,
-      payload: ResearchJobPayloadSchema.parse(row.job.payload),
+      payload: basePayload,
+      importPayload,
       progress: readResearchJobProgress(row.job.progress),
       attemptCount,
       maxAttempts: row.job.maxAttempts,
@@ -312,7 +344,7 @@ export async function heartbeatResearchJob(
     const [job] = await transaction
       .select()
       .from(jobs)
-      .where(and(eq(jobs.id, jobId), eq(jobs.jobType, RESEARCH_JOB_TYPE)))
+      .where(and(eq(jobs.id, jobId), inArray(jobs.jobType, [...ALL_RESEARCH_JOB_TYPES])))
       .for('update')
       .limit(1);
     if (!job || job.status !== 'running' || job.leaseOwner !== leaseOwner) {
@@ -338,7 +370,7 @@ export async function yieldResearchJobChunk(
     const [job] = await transaction
       .select()
       .from(jobs)
-      .where(and(eq(jobs.id, claimed.jobId), eq(jobs.jobType, RESEARCH_JOB_TYPE)))
+      .where(and(eq(jobs.id, claimed.jobId), inArray(jobs.jobType, [...ALL_RESEARCH_JOB_TYPES])))
       .for('update')
       .limit(1);
     if (!job || job.status !== 'running' || job.leaseOwner !== claimed.leaseOwner) {
@@ -548,7 +580,7 @@ export async function requestResearchJobCancellation(
         eq(jobs.id, jobId),
         eq(jobs.workspaceId, actor.workspaceId),
         eq(jobs.campaignId, campaignId),
-        eq(jobs.jobType, RESEARCH_JOB_TYPE),
+        inArray(jobs.jobType, [...ALL_RESEARCH_JOB_TYPES]),
       ))
       .for('update')
       .limit(1);
@@ -589,7 +621,7 @@ export async function markResearchJobDispatchFailed(
         eq(jobs.id, jobId),
         eq(jobs.workspaceId, actor.workspaceId),
         eq(jobs.campaignId, campaignId),
-        eq(jobs.jobType, RESEARCH_JOB_TYPE),
+        inArray(jobs.jobType, [...ALL_RESEARCH_JOB_TYPES]),
       ))
       .for('update')
       .limit(1);
@@ -618,4 +650,83 @@ export async function markResearchJobDispatchFailed(
       jobId,
     });
   });
+}
+
+export async function listPendingWaterfallItems(
+  jobId: string,
+  limit = 20,
+  database: MarcomDatabase = getDatabase(),
+): Promise<PendingWaterfallItem[]> {
+  const rows = await database
+    .select()
+    .from(jobItems)
+    .where(and(eq(jobItems.jobId, jobId), eq(jobItems.status, 'pending')))
+    .orderBy(asc(jobItems.itemKey))
+    .limit(limit);
+
+  return rows.map((row) => {
+    const input = (row.input ?? {}) as Record<string, unknown>;
+    const rawStage = input.stage;
+    const stage: PendingWaterfallItem['stage'] =
+      rawStage === 'email_lookup' || rawStage === 'deep_research' ? rawStage : 'triage';
+    return {
+      id: row.id,
+      itemKey: row.itemKey,
+      stage,
+      lead: input.lead as ImportedLeadInput | undefined,
+      recordId: typeof input.recordId === 'string' ? input.recordId : undefined,
+    };
+  });
+}
+
+export async function countPendingWaterfallItems(
+  jobId: string,
+  database: MarcomDatabase = getDatabase(),
+): Promise<number> {
+  const [row] = await database
+    .select({ count: sql<number>`count(*)::int` })
+    .from(jobItems)
+    .where(and(eq(jobItems.jobId, jobId), eq(jobItems.status, 'pending')));
+  return row?.count ?? 0;
+}
+
+export async function updateWaterfallJobItem(
+  itemId: string,
+  patch: {
+    status: 'pending' | 'completed' | 'failed' | 'skipped';
+    nextStage?: 'email_lookup' | 'deep_research';
+    recordId?: string;
+    result?: Record<string, unknown>;
+    errorCategory?: string;
+    errorDetail?: string;
+  },
+  database: MarcomDatabase = getDatabase(),
+): Promise<void> {
+  const now = new Date();
+  if (patch.status === 'pending' && patch.nextStage) {
+    await database
+      .update(jobItems)
+      .set({
+        status: 'pending',
+        input: sql`jsonb_set(jsonb_set(${jobItems.input}, '{stage}', to_jsonb(${patch.nextStage}::text)), '{recordId}', to_jsonb(${patch.recordId ?? ''}::text))`,
+        result: patch.result ?? undefined,
+        attemptCount: sql`${jobItems.attemptCount} + 1`,
+        updatedAt: now,
+      })
+      .where(eq(jobItems.id, itemId));
+    return;
+  }
+
+  await database
+    .update(jobItems)
+    .set({
+      status: patch.status,
+      result: patch.result ?? undefined,
+      errorCategory: patch.errorCategory ?? null,
+      errorDetail: patch.errorDetail ?? null,
+      attemptCount: sql`${jobItems.attemptCount} + 1`,
+      completedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(jobItems.id, itemId));
 }

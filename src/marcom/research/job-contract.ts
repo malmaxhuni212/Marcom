@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+export const RESEARCH_JOB_TYPE = 'research.run.v1' as const;
+export const IMPORT_WATERFALL_JOB_TYPE = 'research.import_waterfall.v1' as const;
+export const ALL_RESEARCH_JOB_TYPES = [RESEARCH_JOB_TYPE, IMPORT_WATERFALL_JOB_TYPE] as const;
+
 export const ResearchJobPayloadSchema = z.strictObject({
   schemaVersion: z.literal(1),
   batchId: z.string().trim().min(1).max(120),
@@ -10,6 +14,22 @@ export const ResearchJobPayloadSchema = z.strictObject({
 });
 
 export type ResearchJobPayload = z.infer<typeof ResearchJobPayloadSchema>;
+
+export const ImportWaterfallJobPayloadSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  mode: z.enum(['import_waterfall', 'find_emails', 'deep_research']),
+  batchId: z.string().trim().min(1).max(120),
+  batchNumber: z.number().int().positive(),
+  searchPlanVersionId: z.uuid(),
+  targetId: z.string().trim().min(1).max(100),
+  requestedCount: z.number().int().min(1).max(200),
+  autoFindEmails: z.boolean().default(false),
+  autoEmailMinFit: z.number().int().min(0).max(100).default(65),
+  autoDeepResearch: z.boolean().default(false),
+  autoDeepResearchMinFit: z.number().int().min(0).max(100).default(60),
+});
+
+export type ImportWaterfallJobPayload = z.infer<typeof ImportWaterfallJobPayloadSchema>;
 
 export const ResearchSeedCursorSchema = z.object({
   name: z.string().trim().min(1).max(300),

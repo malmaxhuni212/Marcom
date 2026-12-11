@@ -87,7 +87,7 @@ export const StructuredBriefSchema = z.strictObject({
         excluded_keywords: z.array(nonEmpty),
         preferred_domains: z.array(nonEmpty),
         excluded_domains: z.array(nonEmpty),
-        default_result_limit: z.number().int().min(1).max(25),
+        default_result_limit: z.number().int().min(1).max(50),
       })
       .optional()
       .describe('Human-reviewed defaults used to build bounded search requests.'),

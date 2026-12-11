@@ -12,10 +12,10 @@ export default function ResearchDialog() {
   const defaultLimit = bundle?.project.structured_brief?.research.search_settings?.default_result_limit ?? 10;
 
   const guestRemaining = guestQuota?.research.effectiveRemaining ?? 5;
-  const maxAllowed = isGuest ? Math.max(1, Math.min(5, guestRemaining)) : 25;
+  const maxAllowed = isGuest ? Math.max(1, Math.min(5, guestRemaining)) : 50;
   const initialCount = isGuest
     ? Math.min(maxAllowed, 3)
-    : Math.min(25, Math.max(1, defaultLimit));
+    : Math.min(50, Math.max(1, defaultLimit));
 
   const [targetId, setTargetId] = useState(researchDialog.targetId ?? targets[0]?.id ?? '');
   const [count, setCount] = useState(initialCount);

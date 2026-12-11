@@ -682,6 +682,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     updateResearchReview,
     setSettings,
     openResearch,
+    openImportLeads,
+    startLeadEnrichment,
+    researchRun,
     startResearch,
     globalSearch,
     setGlobalSearch,
@@ -690,6 +693,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   } = useWorkspace();
 
   const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
+  const [gapFilter, setGapFilter] = useState<
+    'all' | 'high_fit' | 'missing_email' | 'needs_research' | 'low_fit'
+  >('all');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOrder>('newest');
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
@@ -1545,6 +1551,28 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     return true;
   };
 
+  const entryHasEmail = (entry: ResearchEntry): boolean =>
+    entry.record.public_contact.some((c) => c.kind === 'email' && c.value.includes('@')) ||
+    (entry.record.key_contacts ?? []).some((kc) => Boolean(kc.email && kc.email.includes('@')));
+
+  const entryNeedsResearch = (entry: ResearchEntry): boolean =>
+    entry.record.unknowns.some((u) => u.field === 'additional_research');
+
+  const gapCounts = useMemo(() => {
+    let highFit = 0;
+    let missingEmail = 0;
+    let needsResearch = 0;
+    let lowFit = 0;
+    for (const entry of research) {
+      const score = entry.record.fit?.score ?? 0;
+      if (score >= 70) highFit += 1;
+      if (score < 50) lowFit += 1;
+      if (!entryHasEmail(entry)) missingEmail += 1;
+      if (entryNeedsResearch(entry)) needsResearch += 1;
+    }
+    return { highFit, missingEmail, needsResearch, lowFit };
+  }, [research]);
+
   const visible = useMemo(() => {
     const filtered = research.filter((entry) => {
       const id = entry.record.record_id;
@@ -1553,6 +1581,10 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       if (tab !== 'all' && leadStatus !== tab) {
         return false;
       }
+      if (gapFilter === 'high_fit' && (entry.record.fit?.score ?? 0) < 70) return false;
+      if (gapFilter === 'low_fit' && (entry.record.fit?.score ?? 0) >= 50) return false;
+      if (gapFilter === 'missing_email' && entryHasEmail(entry)) return false;
+      if (gapFilter === 'needs_research' && !entryNeedsResearch(entry)) return false;
       if (!matchesFilters(entry, filters)) return false;
       if (effectiveQuery) {
         const hay = meta?.searchHaystack ?? `${prospectName(entry)} ${entry.record.summary ?? ''}`.toLowerCase();
@@ -1574,7 +1606,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       }
       return (b.record.researched_at || '').localeCompare(a.record.researched_at || '');
     });
-  }, [research, tab, filters, effectiveQuery, sort, brief, sentIds, rowMetaById]);
+  }, [research, tab, gapFilter, filters, effectiveQuery, sort, brief, sentIds, rowMetaById]);
 
   const selectedEntry = useMemo(
     () => (selectedId ? research.find((entry) => entry.record.record_id === selectedId) ?? null : null),
@@ -2086,6 +2118,16 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               )}
               {syncingNotion ? 'Syncing to Notion…' : 'Sync to Notion'}
             </button>
+            {!isGuest && (
+              <button
+                type="button"
+                onClick={() => openImportLeads()}
+                className={`${btnSecondary} h-11 px-4 text-[13px] inline-flex items-center gap-2`}
+                title="Import up to 200 existing leads from CSV or Google Sheets via the 4-Stage Waterfall"
+              >
+                <Icon name="upload" size={15} /> Import leads
+              </button>
+            )}
             <button type="button" onClick={() => openResearch()} className={`${btnPrimary} h-11 px-[18px]`}>
               <Icon name="plus" size={16} stroke={2.2} /> Find more prospects
             </button>
@@ -2120,6 +2162,41 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               );
             })}
           </div>
+
+          {/* Waterfall Triage & Gap Filter Pills */}
+          {research.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A909C]">
+                Waterfall filters:
+              </span>
+              {(
+                [
+                  { id: 'all', label: 'All leads', count: research.length },
+                  { id: 'high_fit', label: 'High fit (70+)', count: gapCounts.highFit },
+                  { id: 'missing_email', label: 'Missing email', count: gapCounts.missingEmail },
+                  { id: 'needs_research', label: 'Needs deeper research', count: gapCounts.needsResearch },
+                  { id: 'low_fit', label: 'Low fit (<50)', count: gapCounts.lowFit },
+                ] as const
+              ).map((pill) => {
+                const active = gapFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setGapFilter(pill.id)}
+                    className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition ${
+                      active
+                        ? 'border-[#5ED3DF] bg-[#12313A] text-[#9BE6EE]'
+                        : 'border-[#2A2F39] bg-[#12151C] text-[#A7ADB8] hover:border-[#3A3F4A] hover:text-[#F1F2F4]'
+                    }`}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="text-[11px] opacity-75">{pill.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* MARCOM Search System Rating & Adaptive AI Learning Bar */}
           {research.length > 0 && (
@@ -2384,6 +2461,67 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                 >
                   Clear
                 </button>
+                {!isGuest && (() => {
+                  const missingEmailIds = selectedVisibleIds.filter((id) => {
+                    const entry = researchByRecordId.get(id);
+                    return entry && !entryHasEmail(entry);
+                  });
+                  const jobBusy = researchRun?.status === 'running';
+                  return (
+                    <>
+                      {missingEmailIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={jobBusy}
+                          onClick={async () => {
+                            setActionError(null);
+                            try {
+                              await startLeadEnrichment({
+                                mode: 'find_emails',
+                                recordIds: missingEmailIds,
+                              });
+                              setCheckedIds({});
+                              setActionNotice(
+                                `Started Stage 3 email lookup for ${missingEmailIds.length} lead${missingEmailIds.length === 1 ? '' : 's'}.`,
+                              );
+                            } catch (err) {
+                              setActionError((err as Error).message);
+                            }
+                          }}
+                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#2E6B75] bg-[#12313A] px-3.5 text-xs font-semibold text-[#9BE6EE] transition hover:bg-[#183D48] disabled:opacity-45"
+                          title="Stage 3: Lightweight Perplexity email lookup for selected leads without an email"
+                        >
+                          <Icon name="mail" size={14} />
+                          Find Emails ({missingEmailIds.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={jobBusy}
+                        onClick={async () => {
+                          setActionError(null);
+                          try {
+                            await startLeadEnrichment({
+                              mode: 'deep_research',
+                              recordIds: selectedVisibleIds,
+                            });
+                            setCheckedIds({});
+                            setActionNotice(
+                              `Started Stage 4 deep research for ${selectedVisibleIds.length} lead${selectedVisibleIds.length === 1 ? '' : 's'}.`,
+                            );
+                          } catch (err) {
+                            setActionError((err as Error).message);
+                          }
+                        }}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#3B3577] bg-[#211E3A] px-3.5 text-xs font-semibold text-[#CFC8FF] transition hover:bg-[#2B2752] disabled:opacity-45"
+                        title="Stage 4: Run full Perplexity deep research on selected leads (preserving imported emails & links)"
+                      >
+                        <Icon name="search" size={14} />
+                        Deep Research ({selectedVisibleIds.length})
+                      </button>
+                    </>
+                  );
+                })()}
                 {tab === 'sent' ? (
                   <button
                     type="button"

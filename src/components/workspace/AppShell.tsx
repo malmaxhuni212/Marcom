@@ -7,6 +7,7 @@ import type { Project } from '@/types';
 import BriefIntakeModal from '@/components/ui/BriefIntakeModal';
 import NotificationBell from '@/components/layout/NotificationBell';
 import ResearchDialog from './ResearchDialog';
+import ImportLeadsDialog from './ImportLeadsDialog';
 import ShareProjectModal from './ShareProjectModal';
 import { useWorkspace, WorkspaceProvider } from './WorkspaceContext';
 import { Icon, ProjectArt, Spinner, btnSecondary } from './ui';
@@ -898,6 +899,7 @@ function ShellInner({ children }: { children: ReactNode }) {
     refreshProjects,
     setActiveId,
     researchDialog,
+    importDialog,
     shareModalProject,
     closeShareProject,
     bundle,
@@ -967,6 +969,7 @@ function ShellInner({ children }: { children: ReactNode }) {
         }}
       />
       {researchDialog.open && bundle && <ResearchDialog key={researchDialog.targetId ?? 'any'} />}
+      {importDialog.open && bundle && <ImportLeadsDialog key={importDialog.targetId ?? 'import'} />}
       {shareModalProject && (
         <ShareProjectModal project={shareModalProject} onClose={closeShareProject} />
       )}

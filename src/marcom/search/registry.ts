@@ -9,7 +9,7 @@ import type { SearchProvider } from './provider';
 const SearchConfigSchema = z
   .object({
     SEARCH_PROVIDER: z.enum(['fake', 'exa', 'groq-browser']).default('groq-browser'),
-    SEARCH_MAX_RESULTS: z.coerce.number().int().min(1).max(100).default(25),
+    SEARCH_MAX_RESULTS: z.coerce.number().int().min(1).max(100).default(50),
     SEARCH_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
     EXA_API_KEY: z.string().trim().optional(),
   })

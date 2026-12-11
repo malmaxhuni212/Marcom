@@ -48,8 +48,8 @@ export function validateResearchReadyConfiguration(brief: StructuredBrief): Conf
     errors.push({ path: 'research.search_settings', message: 'Search settings are required.' });
   } else if (!settings.keywords.some((keyword) => keyword.trim())) {
     errors.push({ path: 'research.search_settings.keywords', message: 'Add at least one search keyword or phrase.' });
-  } else if (!Number.isInteger(settings.default_result_limit) || settings.default_result_limit < 1 || settings.default_result_limit > 25) {
-    errors.push({ path: 'research.search_settings.default_result_limit', message: 'Default result limit must be between 1 and 25.' });
+  } else if (!Number.isInteger(settings.default_result_limit) || settings.default_result_limit < 1 || settings.default_result_limit > 50) {
+    errors.push({ path: 'research.search_settings.default_result_limit', message: 'Default result limit must be between 1 and 50.' });
   }
 
   if (brief.database.fields.length === 0) {

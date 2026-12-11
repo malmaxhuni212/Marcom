@@ -20,7 +20,12 @@ import {
 import { canonicalUrl, normalizeName } from '@/marcom/agents/research/qa';
 import type { ResearchEntry, ReviewStatus } from '@/marcom/schemas/research-record';
 import { resolveLeadStatus, type LeadStatus } from '@/marcom/research/status';
-import { ResearchJobPayloadSchema } from '@/marcom/research/job-contract';
+import {
+  IMPORT_WATERFALL_JOB_TYPE,
+  ImportWaterfallJobPayloadSchema,
+  ResearchJobPayloadSchema,
+} from '@/marcom/research/job-contract';
+import type { ImportedLeadInput } from '@/marcom/research/csv-import';
 import { RESEARCH_JOB_MAX_ATTEMPTS } from '@/marcom/research/job-policy';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -160,7 +165,7 @@ async function approveSearchPlanForRun(
       batchSize: requestedCount,
       enrichmentDepth: 'detailed',
       queryFamilies: { schemaVersion: 1, targetId, source: 'human_started_research' },
-      limitations: { schemaVersion: 1, maximumResults: 50 },
+      limitations: { schemaVersion: 1, maximumResults: Math.max(50, requestedCount) },
       createdByMembershipId: actor.membershipId,
       createdAt: now,
       updatedAt: now,
@@ -492,6 +497,161 @@ export async function enqueueResearchRun(
   });
 }
 
+export interface WaterfallEnqueueItem {
+  stage: 'triage' | 'email_lookup' | 'deep_research';
+  lead?: ImportedLeadInput;
+  recordId?: string;
+}
+
+export async function enqueueImportWaterfallRun(
+  actor: ActorContext,
+  campaignId: string,
+  batch: ResearchBatchInfo,
+  options: {
+    mode: 'import_waterfall' | 'find_emails' | 'deep_research';
+    targetId: string;
+    idempotencyKey: string;
+    items: WaterfallEnqueueItem[];
+    autoFindEmails?: boolean;
+    autoEmailMinFit?: number;
+    autoDeepResearch?: boolean;
+    autoDeepResearchMinFit?: number;
+    duplicatesSkipped?: number;
+    searchProvider?: string;
+  },
+  database: MarcomDatabase = getDatabase(),
+): Promise<EnqueuedResearchRun> {
+  const requestedCount = options.items.length;
+  if (!Number.isInteger(requestedCount) || requestedCount < 1 || requestedCount > 200) {
+    throw new Error('Waterfall job item count must be between 1 and 200.');
+  }
+  const normalizedKey = options.idempotencyKey.trim();
+  if (!normalizedKey || normalizedKey.length > 200) {
+    throw new Error('Idempotency-Key must contain between 1 and 200 characters.');
+  }
+
+  return database.transaction(async (transaction) => {
+    const [existing] = await transaction
+      .select({ job: jobs, runId: researchRuns.id })
+      .from(jobs)
+      .innerJoin(researchRuns, eq(researchRuns.jobId, jobs.id))
+      .where(and(
+        eq(jobs.workspaceId, actor.workspaceId),
+        eq(jobs.jobType, IMPORT_WATERFALL_JOB_TYPE),
+        eq(jobs.idempotencyKey, normalizedKey),
+      ))
+      .limit(1);
+    if (existing) {
+      if (existing.job.campaignId !== campaignId) {
+        throw new ResearchJobIdempotencyConflictError(
+          'The Idempotency-Key has already been used for a different import request.',
+        );
+      }
+      return { jobId: existing.job.id, researchRunId: existing.runId, created: false };
+    }
+
+    const plan = await approveSearchPlanForRun(actor, campaignId, options.targetId, requestedCount, transaction);
+    const now = new Date();
+    const jobId = randomUUID();
+    const researchRunId = randomUUID();
+    const payload = ImportWaterfallJobPayloadSchema.parse({
+      schemaVersion: 1,
+      mode: options.mode,
+      batchId: batch.batch_id,
+      batchNumber: batch.batch_number,
+      searchPlanVersionId: plan.id,
+      targetId: options.targetId,
+      requestedCount,
+      autoFindEmails: Boolean(options.autoFindEmails),
+      autoEmailMinFit: options.autoEmailMinFit ?? 65,
+      autoDeepResearch: Boolean(options.autoDeepResearch),
+      autoDeepResearchMinFit: options.autoDeepResearchMinFit ?? 60,
+    });
+
+    const startMessage =
+      options.mode === 'find_emails'
+        ? `Queued Stage 3 email lookup for ${requestedCount} lead(s)…`
+        : options.mode === 'deep_research'
+          ? `Queued Stage 4 deep research for ${requestedCount} lead(s)…`
+          : `Queued ${requestedCount} imported lead(s) for Stage 1–2 analysis…`;
+
+    await transaction.insert(jobs).values({
+      id: jobId,
+      workspaceId: actor.workspaceId,
+      campaignId,
+      jobType: IMPORT_WATERFALL_JOB_TYPE,
+      status: 'queued',
+      payload,
+      progress: {
+        requested: requestedCount,
+        discovered: requestedCount,
+        completed: 0,
+        duplicatesSkipped: options.duplicatesSkipped ?? 0,
+        failed: 0,
+        message: startMessage,
+        searchProvider: options.searchProvider ?? 'csv_import',
+      },
+      idempotencyKey: normalizedKey,
+      attemptCount: 0,
+      maxAttempts: RESEARCH_JOB_MAX_ATTEMPTS,
+      runAfter: now,
+      createdByMembershipId: actor.membershipId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await transaction.insert(researchRuns).values({
+      id: researchRunId,
+      jobId,
+      campaignId,
+      searchPlanVersionId: plan.id,
+      requestedCount,
+      createdAt: now,
+    });
+
+    const jobItemRows = options.items.map((item, idx) => ({
+      id: randomUUID(),
+      jobId,
+      itemKey: `wf-${String(idx + 1).padStart(4, '0')}-${randomUUID().slice(0, 8)}`,
+      status: 'pending' as const,
+      input: {
+        stage: item.stage,
+        ...(item.lead ? { lead: item.lead } : {}),
+        ...(item.recordId ? { recordId: item.recordId } : {}),
+      },
+      attemptCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    }));
+
+    // Insert job_items in chunks of 100 for safe PostgreSQL parameter counts
+    for (let i = 0; i < jobItemRows.length; i += 100) {
+      await transaction.insert(jobItems).values(jobItemRows.slice(i, i + 100));
+    }
+
+    await transaction.insert(auditEvents).values({
+      id: randomUUID(),
+      workspaceId: actor.workspaceId,
+      campaignId,
+      actorType: 'membership',
+      actorMembershipId: actor.membershipId,
+      action: 'research.import_waterfall_queued',
+      subjectType: 'research_run',
+      subjectId: researchRunId,
+      safeDiff: {
+        mode: options.mode,
+        requestedCount,
+        batchId: batch.batch_id,
+        autoFindEmails: payload.autoFindEmails,
+        autoDeepResearch: payload.autoDeepResearch,
+      },
+      jobId,
+    });
+
+    return { jobId, researchRunId, created: true };
+  });
+}
+
 async function prospectForEntry(
   actor: ActorContext,
   entry: ResearchEntry,
@@ -554,6 +714,7 @@ export async function saveResearch(
   researchRunId: string,
   entry: ResearchEntry,
   database: MarcomDatabase = getDatabase(),
+  options?: { sourceMethod?: 'provider' | 'csv' | 'manual'; incrementJobCompleted?: boolean },
 ): Promise<boolean> {
   return database.transaction(async (transaction) => {
     const campaign = await requireCampaign(actor, campaignId, transaction);
@@ -587,7 +748,7 @@ export async function saveResearch(
         campaignId,
         prospectId: prospect.id,
         configVersionId: campaign.activeConfigVersionId!,
-        sourceMethod: 'provider',
+        sourceMethod: options?.sourceMethod ?? 'provider',
         researchStatus: status,
         engagementStatus: 'not_started',
         leadStatus: resolveLeadStatus(entry),
@@ -630,46 +791,85 @@ export async function saveResearch(
       })
       .returning();
 
+    const nonImportWebSource = entry.record.sources.find(
+      (s) => s.url && !s.url.startsWith('urn:marcom:import:'),
+    )?.url;
     const primaryUrl = entry.record.websites[0]?.url
       ?? entry.record.social_profiles[0]?.profile_url
-      ?? entry.record.sources[0]?.url
+      ?? nonImportWebSource
       ?? `urn:marcom:legacy:no-source:${encodeURIComponent(entry.record.record_id)}`;
-    const resultId = randomUUID();
-    const [result] = await transaction
-      .insert(researchResults)
-      .values({
-        id: resultId,
-        researchRunId,
-        queryKey: entry.record.brief_target_id.slice(0, 120),
-        providerName: entry.search_provider,
-        providerResultId: entry.record.record_id.slice(0, 255),
-        rank: 1,
-        url: primaryUrl,
-        canonicalUrl: normalizeIdentifier(primaryUrl),
-        title: entry.record.identity.name ?? entry.seed.name,
-        snippet: entry.record.summary.slice(0, 1_000),
-        metadata: entrySnapshot({ ...entry, record: { ...entry.record, project_id: campaignId } }),
-        status: 'accepted',
-        prospectId: prospect.id,
-        campaignProspectId: campaignProspect.id,
-        createdAt: researchedAt,
-        updatedAt: reviewedAt,
-      })
-      .onConflictDoUpdate({
-        target: [researchResults.researchRunId, researchResults.providerName, researchResults.providerResultId],
-        set: {
-          metadata: entrySnapshot({ ...entry, record: { ...entry.record, project_id: campaignId } }),
+    const normalizedPrimaryUrl = normalizeIdentifier(primaryUrl);
+    const snapshot = entrySnapshot({ ...entry, record: { ...entry.record, project_id: campaignId } });
+
+    const [existingRunResult] = await transaction
+      .select({ id: researchResults.id })
+      .from(researchResults)
+      .where(
+        and(
+          eq(researchResults.researchRunId, researchRunId),
+          eq(researchResults.canonicalUrl, normalizedPrimaryUrl),
+        ),
+      )
+      .limit(1);
+
+    let result: typeof researchResults.$inferSelect;
+    if (existingRunResult) {
+      const [updated] = await transaction
+        .update(researchResults)
+        .set({
+          providerName: entry.search_provider,
+          providerResultId: entry.record.record_id.slice(0, 255),
+          title: entry.record.identity.name ?? entry.seed.name,
+          snippet: entry.record.summary.slice(0, 1_000),
+          metadata: snapshot,
           status: 'accepted',
           prospectId: prospect.id,
           campaignProspectId: campaignProspect.id,
+          createdAt: now,
           updatedAt: now,
-        },
-      })
-      .returning();
+        })
+        .where(eq(researchResults.id, existingRunResult.id))
+        .returning();
+      result = updated!;
+    } else {
+      const resultId = randomUUID();
+      const [inserted] = await transaction
+        .insert(researchResults)
+        .values({
+          id: resultId,
+          researchRunId,
+          queryKey: entry.record.brief_target_id.slice(0, 120),
+          providerName: entry.search_provider,
+          providerResultId: entry.record.record_id.slice(0, 255),
+          rank: 1,
+          url: primaryUrl,
+          canonicalUrl: normalizedPrimaryUrl,
+          title: entry.record.identity.name ?? entry.seed.name,
+          snippet: entry.record.summary.slice(0, 1_000),
+          metadata: snapshot,
+          status: 'accepted',
+          prospectId: prospect.id,
+          campaignProspectId: campaignProspect.id,
+          createdAt: researchedAt,
+          updatedAt: reviewedAt,
+        })
+        .onConflictDoUpdate({
+          target: [researchResults.researchRunId, researchResults.providerName, researchResults.providerResultId],
+          set: {
+            metadata: snapshot,
+            status: 'accepted',
+            prospectId: prospect.id,
+            campaignProspectId: campaignProspect.id,
+            createdAt: now,
+            updatedAt: now,
+          },
+        })
+        .returning();
+      result = inserted!;
+    }
 
-    const itemId = randomUUID();
-    await transaction.insert(jobItems).values({
-      id: itemId,
+    const [savedItem] = await transaction.insert(jobItems).values({
+      id: randomUUID(),
       jobId: run.job.id,
       itemKey: entry.record.record_id.slice(0, 240),
       status: 'completed',
@@ -679,7 +879,16 @@ export async function saveResearch(
       startedAt: researchedAt,
       completedAt: now,
       updatedAt: now,
-    }).onConflictDoNothing();
+    }).onConflictDoUpdate({
+      target: [jobItems.jobId, jobItems.itemKey],
+      set: {
+        status: 'completed',
+        result: { researchResultId: result.id, campaignProspectId: campaignProspect.id },
+        completedAt: now,
+        updatedAt: now,
+      },
+    }).returning({ id: jobItems.id });
+    const itemId = savedItem!.id;
 
     const searchOperationId = randomUUID();
     await transaction.insert(providerOperations).values({
@@ -854,10 +1063,12 @@ export async function saveResearch(
         reviewRequiredCount: status === 'review_required' ? sql`${researchRuns.reviewRequiredCount} + 1` : researchRuns.reviewRequiredCount,
       })
       .where(eq(researchRuns.id, researchRunId));
-    await transaction
-      .update(jobs)
-      .set({ progress: sql`jsonb_set(${jobs.progress}, '{completed}', to_jsonb(coalesce((${jobs.progress}->>'completed')::int, 0) + 1))`, updatedAt: now })
-      .where(eq(jobs.id, run.job.id));
+    if (options?.incrementJobCompleted !== false) {
+      await transaction
+        .update(jobs)
+        .set({ progress: sql`jsonb_set(${jobs.progress}, '{completed}', to_jsonb(coalesce((${jobs.progress}->>'completed')::int, 0) + 1))`, updatedAt: now })
+        .where(eq(jobs.id, run.job.id));
+    }
     return true;
   });
 }

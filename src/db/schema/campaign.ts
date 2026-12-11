@@ -244,7 +244,7 @@ export const searchPlanVersions = pgTable(
       columns: [table.campaignId, table.configVersionId],
       foreignColumns: [campaignConfigVersions.campaignId, campaignConfigVersions.id],
     }).onDelete('restrict'),
-    check('search_plan_versions_batch_size_check', sql`${table.batchSize} between 1 and 50`),
+    check('search_plan_versions_batch_size_check', sql`${table.batchSize} between 1 and 200`),
     check('search_plan_versions_schema_version_check', sql`${table.schemaVersion} > 0`),
     check('search_plan_versions_row_version_check', sql`${table.rowVersion} > 0`),
     check(

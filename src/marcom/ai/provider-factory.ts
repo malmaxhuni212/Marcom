@@ -254,7 +254,7 @@ export function resolveResearchProviders(
       : buildPerplexitySearchProvider(env, {
           maxResults:
             options?.searchConfig?.SEARCH_MAX_RESULTS ??
-            readNumericLimit(env.SEARCH_MAX_RESULTS, 25, 1, 100),
+            readNumericLimit(env.SEARCH_MAX_RESULTS, 50, 1, 100),
           timeoutMs:
             options?.searchConfig?.SEARCH_TIMEOUT_MS ??
             readNumericLimit(env.SEARCH_TIMEOUT_MS, 15_000, 1_000, 120_000),
@@ -297,6 +297,51 @@ export function resolveResearchProviders(
     llmProvider: groq,
     searchProvider,
   };
+}
+
+/**
+ * Low-cost, high-context LLM for Stage 2 batched import triage & Stage 3 contact extraction:
+ * - paid: Gemini 2.5 Flash (fast, ~$0.30/1M in, thinking disabled) -> OpenAI gpt-4o-mini -> free Groq
+ * - free: Groq
+ */
+export function resolveImportTriageProvider(
+  tier: AiTier,
+  options?: {
+    onWait?: (seconds: number) => void;
+    env?: EnvMap;
+  },
+): LLMProvider {
+  const env = options?.env ?? process.env;
+  const freeFactory = () => new GroqProvider({ onWait: options?.onWait });
+
+  if (tier === 'paid') {
+    const gemini = buildGeminiProvider(env, env.PAID_GEMINI_MODEL);
+    const openAiMini = buildOpenAIProvider(env, 'gpt-4o-mini');
+
+    if (gemini) {
+      return new FallbackLLMProvider({
+        task: 'import_triage',
+        primary: gemini,
+        fallbackFactory: () =>
+          openAiMini
+            ? new FallbackLLMProvider({
+                task: 'import_triage_secondary',
+                primary: openAiMini,
+                fallbackFactory: freeFactory,
+              })
+            : freeFactory(),
+      });
+    }
+    if (openAiMini) {
+      return new FallbackLLMProvider({
+        task: 'import_triage',
+        primary: openAiMini,
+        fallbackFactory: freeFactory,
+      });
+    }
+  }
+
+  return freeFactory();
 }
 
 /**

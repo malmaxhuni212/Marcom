@@ -97,16 +97,12 @@ export async function POST(request: Request, { params }: RouteContext) {
 
   let searchConfig: ReturnType<typeof readSearchConfiguration> | undefined;
   let searchProviderLabel = 'perplexity';
-  let maximumResults = 20;
+  const maximumResults = 50;
 
-  if (hasPaidPerplexity) {
-    const rawMax = Number(process.env.SEARCH_MAX_RESULTS);
-    maximumResults = Number.isFinite(rawMax) ? Math.min(50, Math.max(1, Math.floor(rawMax))) : 25;
-  } else {
+  if (!hasPaidPerplexity) {
     try {
       searchConfig = readSearchConfiguration();
       searchProviderLabel = searchConfig.SEARCH_PROVIDER;
-      maximumResults = Math.min(50, searchConfig.SEARCH_MAX_RESULTS);
     } catch (error) {
       safeResearchLog('research.configuration.invalid', error);
       return NextResponse.json(

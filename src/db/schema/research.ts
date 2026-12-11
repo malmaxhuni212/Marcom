@@ -371,7 +371,7 @@ export const researchRuns = pgTable(
       columns: [table.campaignId, table.searchPlanVersionId],
       foreignColumns: [searchPlanVersions.campaignId, searchPlanVersions.id],
     }).onDelete('restrict'),
-    check('research_runs_requested_count_check', sql`${table.requestedCount} between 1 and 50`),
+    check('research_runs_requested_count_check', sql`${table.requestedCount} between 1 and 200`),
     check(
       'research_runs_counts_check',
       sql`${table.foundCount} >= 0 and ${table.uniqueCount} >= 0 and ${table.enrichedCount} >= 0 and ${table.reviewRequiredCount} >= 0 and ${table.failedCount} >= 0`,

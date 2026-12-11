@@ -44,6 +44,7 @@ import {
   DEFAULT_PAID_WRITER_MODEL_ID,
   isPaidModelId,
 } from '@/marcom/ai/model-registry';
+import type { ImportedLeadInput } from '@/marcom/research/csv-import';
 import type { Project } from '@/types';
 
 const ACTIVE_PROJECT_KEY = 'marcom_active_project';
@@ -79,6 +80,23 @@ export interface StartResearchInput {
   website?: string;
 }
 
+export interface StartLeadImportInput {
+  targetId: string;
+  targetLabel: string;
+  leads: ImportedLeadInput[];
+  skipDuplicates?: boolean;
+  autoFindEmails?: boolean;
+  autoEmailMinFit?: number;
+  autoDeepResearch?: boolean;
+  autoDeepResearchMinFit?: number;
+}
+
+export interface StartLeadEnrichmentInput {
+  mode: 'find_emails' | 'deep_research';
+  recordIds: string[];
+  force?: boolean;
+}
+
 interface WorkspaceValue {
   projects: Project[];
   projectsLoaded: boolean;
@@ -104,6 +122,8 @@ interface WorkspaceValue {
   setSettings: (settings: PersonalizationSettings) => void;
   researchRun: ResearchRun | null;
   startResearch: (input: StartResearchInput) => Promise<void>;
+  startLeadImport: (input: StartLeadImportInput) => Promise<boolean>;
+  startLeadEnrichment: (input: StartLeadEnrichmentInput) => Promise<boolean>;
   stopResearch: () => Promise<void>;
   dismissResearchRun: () => void;
   globalSearch: string;
@@ -114,6 +134,9 @@ interface WorkspaceValue {
   researchDialog: { open: boolean; targetId?: string };
   openResearch: (targetId?: string) => void;
   closeResearch: () => void;
+  importDialog: { open: boolean; targetId?: string };
+  openImportLeads: (targetId?: string) => void;
+  closeImportLeads: () => void;
   shareModalProject: Project | null;
   openShareProject: (project?: Project) => void;
   closeShareProject: () => void;
@@ -212,6 +235,10 @@ function WorkspaceProviderRoot({
   const [globalSearch, setGlobalSearch] = useState('');
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [researchDialog, setResearchDialog] = useState<{
+    open: boolean;
+    targetId?: string;
+  }>({ open: false });
+  const [importDialog, setImportDialog] = useState<{
     open: boolean;
     targetId?: string;
   }>({ open: false });
@@ -875,6 +902,157 @@ function WorkspaceProviderRoot({
     [finishRun, isGuest, loadBundle, refreshProjects],
   );
 
+  const attachBatchPoll = useCallback(
+    (projectId: string, taskId: string, totalCount: number, initialMessage: string) => {
+      let lastCompleted = 0;
+      let pollInFlight = false;
+      setResearchRun((current) =>
+        current ? { ...current, taskId, message: initialMessage } : current,
+      );
+      pollRef.current = window.setInterval(async () => {
+        if (pollInFlight) return;
+        pollInFlight = true;
+        try {
+          const statusResponse = await authenticatedFetch(
+            `/api/projects/${projectId}/batch-research?taskId=${encodeURIComponent(taskId)}`,
+          );
+          if (statusResponse.status === 404) {
+            finishRun(
+              projectId,
+              'failed',
+              'The background run could not be found. Refresh and try again.',
+            );
+            return;
+          }
+          if (!statusResponse.ok) return;
+          const status = await statusResponse.json();
+          const completedNow = typeof status.completed === 'number' ? status.completed : 0;
+          const message =
+            status.message || `Processed ${completedNow} of ${status.total ?? totalCount} leads.`;
+          if (status.status === 'completed' || status.status === 'completed_with_errors') {
+            finishRun(projectId, 'completed', message);
+          } else if (status.status === 'error') {
+            finishRun(projectId, 'failed', message);
+          } else if (status.status === 'cancelled') {
+            finishRun(projectId, 'cancelled', message);
+          } else {
+            setResearchRun((current) =>
+              current && current.taskId === taskId ? { ...current, message } : current,
+            );
+            if (completedNow > lastCompleted) {
+              lastCompleted = completedNow;
+              if (activeIdRef.current === projectId) void loadBundle(projectId);
+              void refreshProjects();
+            }
+          }
+        } catch {
+          // Transient polling failures are retried on the next tick.
+        } finally {
+          pollInFlight = false;
+        }
+      }, 2500);
+    },
+    [finishRun, loadBundle, refreshProjects],
+  );
+
+  const startLeadImport = useCallback(
+    async (input: StartLeadImportInput): Promise<boolean> => {
+      const current = bundleRef.current;
+      if (!current) return false;
+      const projectId = current.projectId;
+      clearPoll();
+      setResearchRun({
+        projectId,
+        label: `Import ${input.leads.length} · ${input.targetLabel}`,
+        status: 'running',
+        message: `Queueing ${input.leads.length} lead(s) for Stage 1–2 analysis…`,
+        taskId: null,
+        startedAt: Date.now(),
+      });
+
+      const response = await authenticatedFetch(`/api/projects/${projectId}/import-leads`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify({
+          target_id: input.targetId,
+          leads: input.leads,
+          skip_duplicates: input.skipDuplicates ?? true,
+          auto_find_emails: input.autoFindEmails ?? false,
+          auto_email_min_fit: input.autoEmailMinFit ?? 65,
+          auto_deep_research: input.autoDeepResearch ?? false,
+          auto_deep_research_min_fit: input.autoDeepResearchMinFit ?? 60,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.taskId) {
+        const errMsg = data.error || 'Could not start lead import.';
+        finishRun(projectId, 'failed', errMsg);
+        throw new Error(errMsg);
+      }
+
+      attachBatchPoll(
+        projectId,
+        String(data.taskId),
+        Number(data.acceptedCount ?? input.leads.length),
+        data.message || `Stage 1–2: Analyzing ${input.leads.length} imported lead(s)…`,
+      );
+      return true;
+    },
+    [attachBatchPoll, clearPoll, finishRun],
+  );
+
+  const startLeadEnrichment = useCallback(
+    async (input: StartLeadEnrichmentInput): Promise<boolean> => {
+      const current = bundleRef.current;
+      if (!current || !input.recordIds.length) return false;
+      const projectId = current.projectId;
+      clearPoll();
+      const label = input.mode === 'find_emails' ? 'Stage 3 · Find Missing Emails' : 'Stage 4 · Deep Research';
+      setResearchRun({
+        projectId,
+        label: `${label} (${input.recordIds.length})`,
+        status: 'running',
+        message:
+          input.mode === 'find_emails'
+            ? `Starting email lookup for ${input.recordIds.length} lead(s)…`
+            : `Starting deep research for ${input.recordIds.length} lead(s)…`,
+        taskId: null,
+        startedAt: Date.now(),
+      });
+
+      const response = await authenticatedFetch(`/api/projects/${projectId}/enrich-leads`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify({
+          mode: input.mode,
+          record_ids: input.recordIds,
+          force: input.force ?? false,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.taskId) {
+        const errMsg = data.error || 'Could not start lead enrichment.';
+        finishRun(projectId, 'failed', errMsg);
+        throw new Error(errMsg);
+      }
+
+      attachBatchPoll(
+        projectId,
+        String(data.taskId),
+        Number(data.queuedCount ?? input.recordIds.length),
+        data.message || `${label} in progress…`,
+      );
+      return true;
+    },
+    [attachBatchPoll, clearPoll, finishRun],
+  );
+
   const stopResearch = useCallback(async () => {
     const run = researchRun;
     if (!run?.taskId) return;
@@ -1083,6 +1261,8 @@ function WorkspaceProviderRoot({
       setSettings,
       researchRun,
       startResearch,
+      startLeadImport,
+      startLeadEnrichment,
       stopResearch,
       dismissResearchRun,
       globalSearch,
@@ -1094,6 +1274,10 @@ function WorkspaceProviderRoot({
       openResearch: (targetId?: string) =>
         setResearchDialog({ open: true, targetId }),
       closeResearch: () => setResearchDialog({ open: false }),
+      importDialog,
+      openImportLeads: (targetId?: string) =>
+        setImportDialog({ open: true, targetId }),
+      closeImportLeads: () => setImportDialog({ open: false }),
       shareModalProject,
       openShareProject,
       closeShareProject,
@@ -1135,11 +1319,14 @@ function WorkspaceProviderRoot({
       setSettings,
       researchRun,
       startResearch,
+      startLeadImport,
+      startLeadEnrichment,
       stopResearch,
       dismissResearchRun,
       globalSearch,
       newProjectOpen,
       researchDialog,
+      importDialog,
       shareModalProject,
       openShareProject,
       closeShareProject,
