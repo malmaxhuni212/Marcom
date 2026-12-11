@@ -67,7 +67,7 @@ export default function ImportLeadsDialog() {
   const [autoFindEmails, setAutoFindEmails] = useState(false);
   const [autoEmailMinFit, setAutoEmailMinFit] = useState(7);
   const [autoDeepResearch, setAutoDeepResearch] = useState(false);
-  const [autoDeepResearchMinFit, setAutoDeepResearchMinFit] = useState(6);
+  const [autoDeepResearchMinFit, setAutoDeepResearchMinFit] = useState(7);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -458,10 +458,10 @@ export default function ImportLeadsDialog() {
                 <span>Min Rating ≥</span>
                 <input
                   type="number"
-                  min={1}
+                  min={7}
                   max={10}
                   value={autoEmailMinFit}
-                  onChange={(e) => setAutoEmailMinFit(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                  onChange={(e) => setAutoEmailMinFit(Math.max(7, Math.min(10, Number(e.target.value) || 7)))}
                   className="w-14 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2 py-1 text-center text-xs text-[#F1F2F4]"
                 />
                 <span className="text-[11px] text-[#8A909C]">/10</span>
@@ -492,11 +492,11 @@ export default function ImportLeadsDialog() {
                 <span>Min Rating ≥</span>
                 <input
                   type="number"
-                  min={1}
+                  min={7}
                   max={10}
                   value={autoDeepResearchMinFit}
                   onChange={(e) =>
-                    setAutoDeepResearchMinFit(Math.max(1, Math.min(10, Number(e.target.value) || 1)))
+                    setAutoDeepResearchMinFit(Math.max(7, Math.min(10, Number(e.target.value) || 7)))
                   }
                   className="w-14 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2 py-1 text-center text-xs text-[#F1F2F4]"
                 />

@@ -981,9 +981,9 @@ function WorkspaceProviderRoot({
           leads: input.leads,
           skip_duplicates: input.skipDuplicates ?? true,
           auto_find_emails: input.autoFindEmails ?? false,
-          auto_email_min_fit: input.autoEmailMinFit ?? 65,
+          auto_email_min_fit: input.autoEmailMinFit ?? 7,
           auto_deep_research: input.autoDeepResearch ?? false,
-          auto_deep_research_min_fit: input.autoDeepResearchMinFit ?? 60,
+          auto_deep_research_min_fit: input.autoDeepResearchMinFit ?? 7,
         }),
       });
       const data = await response.json().catch(() => ({}));

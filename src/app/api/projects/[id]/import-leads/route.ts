@@ -33,9 +33,9 @@ const ImportLeadsRequestSchema = z.object({
   leads: z.array(ImportedLeadInputSchema).min(1).max(MAX_IMPORT_LEADS),
   skip_duplicates: z.boolean().optional().default(true),
   auto_find_emails: z.boolean().optional().default(false),
-  auto_email_min_fit: z.number().int().min(1).max(100).optional().default(7),
+  auto_email_min_fit: z.number().int().min(7).max(100).optional().default(7),
   auto_deep_research: z.boolean().optional().default(false),
-  auto_deep_research_min_fit: z.number().int().min(1).max(100).optional().default(6),
+  auto_deep_research_min_fit: z.number().int().min(7).max(100).optional().default(7),
 });
 
 async function runLocalWorkerLoop(jobId: string): Promise<void> {
@@ -182,9 +182,9 @@ export async function POST(request: Request, { params }: RouteContext) {
       idempotencyKey,
       items: leadsToQueue.map((lead) => ({ stage: 'triage', lead })),
       autoFindEmails,
-      autoEmailMinFit: fitScoreToRating10(autoEmailMinFit, 7),
+      autoEmailMinFit: Math.max(7, fitScoreToRating10(autoEmailMinFit, 7)),
       autoDeepResearch,
-      autoDeepResearchMinFit: fitScoreToRating10(autoDeepResearchMinFit, 6),
+      autoDeepResearchMinFit: Math.max(7, fitScoreToRating10(autoDeepResearchMinFit, 7)),
       duplicatesSkipped,
       searchProvider: 'csv_import',
     });

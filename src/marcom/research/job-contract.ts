@@ -24,9 +24,9 @@ export const ImportWaterfallJobPayloadSchema = z.strictObject({
   targetId: z.string().trim().min(1).max(100),
   requestedCount: z.number().int().min(1).max(200),
   autoFindEmails: z.boolean().default(false),
-  autoEmailMinFit: z.number().int().min(1).max(100).default(7),
+  autoEmailMinFit: z.number().int().min(7).max(100).default(7),
   autoDeepResearch: z.boolean().default(false),
-  autoDeepResearchMinFit: z.number().int().min(1).max(100).default(6),
+  autoDeepResearchMinFit: z.number().int().min(7).max(100).default(7),
 });
 
 export type ImportWaterfallJobPayload = z.infer<typeof ImportWaterfallJobPayloadSchema>;

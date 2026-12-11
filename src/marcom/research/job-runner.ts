@@ -485,8 +485,8 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
         );
         if (!saved) return { status: 'cancelled' };
 
-        const emailMinRating = fitScoreToRating10(wf.autoEmailMinFit, 7);
-        const deepMinRating = fitScoreToRating10(wf.autoDeepResearchMinFit, 6);
+        const emailMinRating = Math.max(7, fitScoreToRating10(wf.autoEmailMinFit, 7));
+        const deepMinRating = Math.max(7, fitScoreToRating10(wf.autoDeepResearchMinFit, 7));
         const queueEmailLookup =
           wf.autoFindEmails && !result.hasEmail && result.fitRating10 >= emailMinRating;
         const queueDeepResearch =
@@ -580,7 +580,7 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
             wf.mode === 'import_waterfall' &&
             wf.autoDeepResearch &&
             lookup.entry.record.unknowns.some((u) => u.field === 'additional_research') &&
-            fitScoreToRating10(lookup.entry.record.fit.score) >= fitScoreToRating10(wf.autoDeepResearchMinFit, 6);
+            fitScoreToRating10(lookup.entry.record.fit.score) >= Math.max(7, fitScoreToRating10(wf.autoDeepResearchMinFit, 7));
 
           if (shouldDeepResearch) {
             await updateWaterfallJobItem(item.id, {
