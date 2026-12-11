@@ -462,7 +462,7 @@ export async function analyzeImportedLeadBatch(input: {
     'You are MARCOM Lead Triage Analyst. Evaluate a batch of imported leads strictly from their CSV fields and directly fetched website snippets.',
     'Never invent facts, emails, or URLs not present in the provided input.',
     'Rate each lead fit_rating as an integer from 1 to 10 matching MARCOM\'s 1–10 lead rating scale (1 = Hard Exclude, 2 = Strong Exclude, 3 = Soft Exclude, 4 = Below Threshold, 5 = Borderline, 6 = Baseline Good, 7 = Strong Fit, 8 = High-Priority Target, 9 = Top-Tier Target, 10 = Ideal Benchmark). Base fit_rating strictly on alignment with the project objective, target criteria, exclusions, and any 1–10 human rating calibration. Do NOT lower fit_rating solely because an email address is missing.',
-    'Flag needs_deeper_research=true ONLY when the provided CSV + fetched website text is too thin, blocked (e.g. LinkedIn-only), or lacks concrete details needed to confidently classify the lead as High fit (6–10) or Low fit (1–5).',
+    'Flag needs_deeper_research=true ONLY when the provided CSV + fetched website text is too thin, blocked (e.g. LinkedIn-only), or lacks concrete details needed to confidently classify the lead as High fit (8–10), Medium fit (5–7), or Low fit (1–4).',
     'Return ONLY a JSON object: {"results":[{"index":0,"entity_kind":"person|organisation","role":null,"organisation":null,"country":null,"location":null,"fit_rating":8,"fit_rationale":"...","reason_for_relevance":"...","summary":"...","work_and_projects":["..."],"achievements":["..."],"background":["..."],"needs_deeper_research":false,"deep_research_reason":null}]}',
   ].join('\n');
 

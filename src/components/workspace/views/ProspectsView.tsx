@@ -695,7 +695,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
   const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
   const [gapFilter, setGapFilter] = useState<
-    'high_fit' | 'needs_research' | 'low_fit' | null
+    'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | null
   >(null);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOrder>('newest');
@@ -1554,7 +1554,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
   const waterfallBucketOf = (
     entry: ResearchEntry,
-  ): 'high_fit' | 'needs_research' | 'low_fit' | null => {
+  ): 'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | null => {
     const leadStatus = resolveLeadStatus(entry, sentIds);
     // Only categorize leads that are not personalized, sent, rejected, qualified, or engaged
     if (
@@ -1573,20 +1573,24 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       return 'needs_research';
     }
     const rating10 = fitScoreToRating10(entry.record.fit?.score);
-    return rating10 >= 6 ? 'high_fit' : 'low_fit';
+    if (rating10 >= 8) return 'high_fit';
+    if (rating10 >= 5) return 'medium_fit';
+    return 'low_fit';
   };
 
   const gapCounts = useMemo(() => {
     let highFit = 0;
-    let needsResearch = 0;
+    let mediumFit = 0;
     let lowFit = 0;
+    let needsResearch = 0;
     for (const entry of research) {
       const bucket = waterfallBucketOf(entry);
       if (bucket === 'high_fit') highFit += 1;
-      else if (bucket === 'needs_research') needsResearch += 1;
+      else if (bucket === 'medium_fit') mediumFit += 1;
       else if (bucket === 'low_fit') lowFit += 1;
+      else if (bucket === 'needs_research') needsResearch += 1;
     }
-    return { highFit, needsResearch, lowFit };
+    return { highFit, mediumFit, lowFit, needsResearch };
   }, [research, sentIds]);
 
   const visible = useMemo(() => {
@@ -2186,9 +2190,10 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               </span>
               {(
                 [
-                  { id: 'high_fit', label: 'High fit (6–10)', count: gapCounts.highFit },
+                  { id: 'high_fit', label: 'High fit', count: gapCounts.highFit },
+                  { id: 'medium_fit', label: 'Medium fit', count: gapCounts.mediumFit },
+                  { id: 'low_fit', label: 'Low fit', count: gapCounts.lowFit },
                   { id: 'needs_research', label: 'Needs deeper research', count: gapCounts.needsResearch },
-                  { id: 'low_fit', label: 'Low fit (1–5)', count: gapCounts.lowFit },
                 ] as const
               ).map((pill) => {
                 const active = gapFilter === pill.id;
@@ -2921,7 +2926,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                   <button
                                     type="button"
                                     aria-label={`More research for ${name}`}
-                                    title="Run more research so MARCOM can classify this lead as High fit or Low fit"
+                                    title="Run more research so MARCOM can classify this lead as High fit, Medium fit, or Low fit"
                                     disabled={researchRun?.status === 'running'}
                                     onClick={async () => {
                                       setActionError(null);
@@ -2932,7 +2937,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                             recordIds: [id],
                                           });
                                           setActionNotice(
-                                            `Running more research on ${name} to categorize as High fit or Low fit…`,
+                                            `Running more research on ${name} to categorize as High fit, Medium fit, or Low fit…`,
                                           );
                                         } else {
                                           await handleRunResearchForLead(entry);

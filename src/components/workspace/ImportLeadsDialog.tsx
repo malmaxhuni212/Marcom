@@ -427,7 +427,7 @@ export default function ImportLeadsDialog() {
             <div className="rounded-xl border border-[#1F4A33] bg-[#10261B]/60 px-3 py-2.5 text-xs">
               <div className="font-semibold text-[#8EE6B6]">Stage 2 · Batched Fit Analysis (1–10)</div>
               <p className="m-0 mt-0.5 text-[11px] text-[#A7ADB8]">
-                Always on — rates all leads (1–10) in cheap batches of 10 and categorizes High fit, Low fit, or Needs deeper research.
+                Always on — rates all leads (1–10) in cheap batches of 10 and categorizes High fit, Medium fit, Low fit, or Needs deeper research.
               </p>
             </div>
           </div>
