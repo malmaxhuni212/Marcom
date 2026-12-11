@@ -126,6 +126,7 @@ export async function POST(request: Request, { params }: RouteContext) {
     skip_duplicates: skipDuplicates,
     auto_find_emails: autoFindEmails,
     auto_email_min_fit: autoEmailMinFit,
+    auto_deep_research: autoDeepResearch,
     auto_deep_research_min_fit: autoDeepResearchMinFit,
   } = parsed.data;
 
@@ -182,7 +183,7 @@ export async function POST(request: Request, { params }: RouteContext) {
       items: leadsToQueue.map((lead) => ({ stage: 'triage', lead })),
       autoFindEmails,
       autoEmailMinFit: fitScoreToRating10(autoEmailMinFit, 7),
-      autoDeepResearch: false,
+      autoDeepResearch,
       autoDeepResearchMinFit: fitScoreToRating10(autoDeepResearchMinFit, 6),
       duplicatesSkipped,
       searchProvider: 'csv_import',

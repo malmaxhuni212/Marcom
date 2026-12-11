@@ -284,12 +284,20 @@ function buildEntryFromTriage(params: {
 
   const hasEmail = seenEmails.size > 0;
   const thinContext = !site.fetchedOk && (!lead.notes || lead.notes.length < 80);
-  const needsDeeperResearch = Boolean(triage?.needs_deeper_research) || thinContext;
-  const deepResearchReason =
-    triage?.deep_research_reason?.trim() ||
-    (thinContext
-      ? site.skipReason || 'Limited public info available from imported fields — run deep research to verify and enrich.'
-      : null);
+  // Skip Stage 4 for leads that are already well-detailed & verified, or clearly low fit (1–4).
+  const isAlreadyDetailed =
+    site.fetchedOk && workAndProjects.length >= 2 && summary.length >= 80;
+  const needsDeeperResearch =
+    !isAlreadyDetailed &&
+    fitRating10 >= 5 &&
+    (Boolean(triage?.needs_deeper_research) || thinContext);
+  const deepResearchReason = needsDeeperResearch
+    ? triage?.deep_research_reason?.trim() ||
+      (thinContext
+        ? site.skipReason ||
+          'Promising lead with limited info — needs brief verification to stamp its quality.'
+        : 'High-potential match — needs a bit more verified detail to confirm quality.')
+    : null;
 
   const unknowns: UnknownField[] = [];
   if (!hasEmail) {
@@ -462,7 +470,7 @@ export async function analyzeImportedLeadBatch(input: {
     'You are MARCOM Lead Triage Analyst. Evaluate a batch of imported leads strictly from their CSV fields and directly fetched website snippets.',
     'Never invent facts, emails, or URLs not present in the provided input.',
     'Rate each lead fit_rating as an integer from 1 to 10 matching MARCOM\'s 1–10 lead rating scale (1 = Hard Exclude, 2 = Strong Exclude, 3 = Soft Exclude, 4 = Below Threshold, 5 = Borderline, 6 = Baseline Good, 7 = Strong Fit, 8 = High-Priority Target, 9 = Top-Tier Target, 10 = Ideal Benchmark). Base fit_rating strictly on alignment with the project objective, target criteria, exclusions, and any 1–10 human rating calibration. Do NOT lower fit_rating solely because an email address is missing.',
-    'Flag needs_deeper_research=true ONLY when the provided CSV + fetched website text is too thin, blocked (e.g. LinkedIn-only), or lacks concrete details needed to confidently classify the lead as High fit (8–10), Medium fit (5–7), or Low fit (1–4).',
+    'Flag needs_deeper_research=true ONLY for promising / high-potential leads (or leads closely resembling top-rated 8–10 leads) that just need a bit more verified info to stamp their quality (e.g. thin CSV notes, LinkedIn-only link, or missing concrete work/projects). Set needs_deeper_research=false if the lead is ALREADY detailed and clearly verified from its website/CSV, OR if it is clearly Low fit (1–4).',
     'Return ONLY a JSON object: {"results":[{"index":0,"entity_kind":"person|organisation","role":null,"organisation":null,"country":null,"location":null,"fit_rating":8,"fit_rationale":"...","reason_for_relevance":"...","summary":"...","work_and_projects":["..."],"achievements":["..."],"background":["..."],"needs_deeper_research":false,"deep_research_reason":null}]}',
   ].join('\n');
 

@@ -174,9 +174,9 @@ test('Stages 2 & 3 preserve CSV emails, flag gaps accurately, and merge Stage 3 
               entity_kind: 'organisation',
               fit_rating: 9,
               fit_rationale: 'Strong UK indie poetry press match',
-              summary: 'Copper Press publishes contemporary indie poetry in Bristol.',
-              work_and_projects: ['Annual Poetry Pamphlet Series'],
-              needs_deeper_research: false,
+              summary: 'Copper Press publishes contemporary indie poetry collections and chapbooks in Bristol since 2018.',
+              work_and_projects: ['Annual Poetry Pamphlet Series', 'Bristol Indie Poets Anthology'],
+              needs_deeper_research: true, // Already detailed + fetchedOk -> must stay false (never waste Stage 4)
               deep_research_reason: null,
             },
             {

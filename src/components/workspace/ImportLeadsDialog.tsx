@@ -63,9 +63,11 @@ export default function ImportLeadsDialog() {
   const [targetId, setTargetId] = useState(importDialog.targetId ?? targets[0]?.id ?? '');
   const [mappingOverride, setMappingOverride] = useState<ImportColumnMapping | null>(null);
   const [skipDuplicates, setSkipDuplicates] = useState(true);
-  // Stage 3 is explicitly UNCHECKED by default to keep spend minimal until reviewed.
+  // Stages 3 & 4 are explicitly UNCHECKED by default to keep spend minimal until reviewed.
   const [autoFindEmails, setAutoFindEmails] = useState(false);
   const [autoEmailMinFit, setAutoEmailMinFit] = useState(7);
+  const [autoDeepResearch, setAutoDeepResearch] = useState(false);
+  const [autoDeepResearchMinFit, setAutoDeepResearchMinFit] = useState(6);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -164,7 +166,8 @@ export default function ImportLeadsDialog() {
         skipDuplicates,
         autoFindEmails,
         autoEmailMinFit,
-        autoDeepResearch: false,
+        autoDeepResearch,
+        autoDeepResearchMinFit,
       });
       if (ok) {
         closeImportLeads();
@@ -459,6 +462,42 @@ export default function ImportLeadsDialog() {
                   max={10}
                   value={autoEmailMinFit}
                   onChange={(e) => setAutoEmailMinFit(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                  className="w-14 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2 py-1 text-center text-xs text-[#F1F2F4]"
+                />
+                <span className="text-[11px] text-[#8A909C]">/10</span>
+              </label>
+            )}
+          </div>
+
+          {/* Stage 4 Toggle (Unchecked by default — targets ONLY promising leads needing more info to stamp quality) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#22262E] bg-[#141720] px-3.5 py-2.5">
+            <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+              <input
+                type="checkbox"
+                checked={autoDeepResearch}
+                onChange={(e) => setAutoDeepResearch(e.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-[#5ED3DF]"
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="font-semibold text-[#F1F2F4]">
+                  Stage 4 · Research promising leads needing more info (optional)
+                </span>
+                <span className="text-[11px] text-[#8A909C]">
+                  Only researches high-potential leads (or ones similar to top-fit leads) that need a bit more verified detail to stamp their quality — skips already-detailed leads and low-fit leads.
+                </span>
+              </span>
+            </label>
+            {autoDeepResearch && (
+              <label className="flex items-center gap-1.5 text-xs text-[#C9CDD4]">
+                <span>Min Rating ≥</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={autoDeepResearchMinFit}
+                  onChange={(e) =>
+                    setAutoDeepResearchMinFit(Math.max(1, Math.min(10, Number(e.target.value) || 1)))
+                  }
                   className="w-14 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2 py-1 text-center text-xs text-[#F1F2F4]"
                 />
                 <span className="text-[11px] text-[#8A909C]">/10</span>
