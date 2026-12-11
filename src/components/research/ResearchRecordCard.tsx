@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { socialPlatformLabel } from '@/components/workspace/format';
+import { fitScoreToRating10 } from '@/marcom/research/rating-scale';
 
 export default function ResearchRecordCard({ entry, onDelete }: { entry: any, onDelete?: () => void }) {
   const { record, qa } = entry;
@@ -16,9 +17,9 @@ export default function ResearchRecordCard({ entry, onDelete }: { entry: any, on
   return (
     <div className="backdrop-blur-xl bg-white/[0.02] border border-white/[0.06] rounded-2xl overflow-hidden transition-all duration-300 hover:border-white/[0.1]">
       <div className="p-5 flex flex-col md:flex-row gap-5 items-start">
-        {/* Fit Score Badge */}
+        {/* Fit Score Badge (1-10) */}
         <div className={`shrink-0 flex flex-col items-center justify-center w-16 h-16 rounded-xl border ${fitColor}`}>
-          <span className="text-xl font-bold">{record.fit.score}</span>
+          <span className="text-xl font-bold">{fitScoreToRating10(record.fit.score)}/10</span>
           <span className="text-[9px] uppercase tracking-wider font-semibold opacity-80">Fit</span>
         </div>
 

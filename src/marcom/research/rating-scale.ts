@@ -172,6 +172,32 @@ export function getLeadRatingDefinition(score: number): LeadRatingDefinition {
 }
 
 /**
+ * Converts either a 1–10 rating or a legacy 0–100 fit.score into a 1–10 LeadRatingScore.
+ */
+export function fitScoreToRating10(
+  score: number | null | undefined,
+  fallback: LeadRatingScore = 5,
+): LeadRatingScore {
+  if (score === null || score === undefined) return fallback;
+  const n = Number(score);
+  if (!Number.isFinite(n)) return fallback;
+  if (n <= 0) return 1;
+  if (n <= 10) {
+    return Math.max(1, Math.min(10, Math.round(n))) as LeadRatingScore;
+  }
+  return Math.max(1, Math.min(10, Math.round(n / 10))) as LeadRatingScore;
+}
+
+/**
+ * Converts a 1–10 LeadRatingScore to the internal 10–100 scale stored in `record.fit.score`
+ * for backward-compatible sorting alongside existing records.
+ */
+export function rating10ToFitScore(rating: number): number {
+  const r = fitScoreToRating10(rating);
+  return r * 10;
+}
+
+/**
  * Concise calibration rule injected into Discovery & Research system prompts so
  * every step on the 1–10 scale produces a distinct probability/priority shift.
  */

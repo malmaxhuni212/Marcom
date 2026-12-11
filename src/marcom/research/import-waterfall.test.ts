@@ -159,6 +159,7 @@ test('Stages 2 & 3 preserve CSV emails, flag gaps accurately, and merge Stage 3 
   });
   assert.equal(defaultPayload.autoFindEmails, false);
   assert.equal(defaultPayload.autoDeepResearch, false);
+  assert.equal(defaultPayload.autoEmailMinFit, 7);
   assert.equal(defaultPayload.requestedCount, 200);
 
   const triageProvider: LLMProvider = {
@@ -171,7 +172,7 @@ test('Stages 2 & 3 preserve CSV emails, flag gaps accurately, and merge Stage 3 
             {
               index: 0,
               entity_kind: 'organisation',
-              fit_score: 88,
+              fit_rating: 9,
               fit_rationale: 'Strong UK indie poetry press match',
               summary: 'Copper Press publishes contemporary indie poetry in Bristol.',
               work_and_projects: ['Annual Poetry Pamphlet Series'],
@@ -181,7 +182,7 @@ test('Stages 2 & 3 preserve CSV emails, flag gaps accurately, and merge Stage 3 
             {
               index: 1,
               entity_kind: 'organisation',
-              fit_score: 76,
+              fit_rating: 7,
               fit_rationale: 'Relevant press but LinkedIn-only info is thin',
               summary: 'River Books is an independent press.',
               work_and_projects: [],
@@ -228,7 +229,8 @@ test('Stages 2 & 3 preserve CSV emails, flag gaps accurately, and merge Stage 3 
   });
 
   assert.equal(analyzed.length, 2);
-  // Lead 0 preserves CSV-supplied email and needs no email lookup or deeper research
+  // Lead 0 preserves CSV-supplied email, uses 1-10 rating (9/10), and needs no email lookup or deeper research
+  assert.equal(analyzed[0]?.fitRating10, 9);
   assert.equal(analyzed[0]?.hasEmail, true);
   assert.equal(analyzed[0]?.entry.record.public_contact[0]?.value, 'csv-contact@copperpress.org');
   assert.equal(entryNeedsEmailLookup(analyzed[0]!.entry), false);

@@ -41,6 +41,7 @@ import {
   runSelectiveDeepResearch,
   runTargetedEmailLookup,
 } from './import-waterfall';
+import { fitScoreToRating10 } from './rating-scale';
 import {
   PermanentResearchError,
   safeResearchLog,
@@ -484,13 +485,15 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
         );
         if (!saved) return { status: 'cancelled' };
 
+        const emailMinRating = fitScoreToRating10(wf.autoEmailMinFit, 7);
+        const deepMinRating = fitScoreToRating10(wf.autoDeepResearchMinFit, 6);
         const queueEmailLookup =
-          wf.autoFindEmails && !result.hasEmail && result.fitScore >= wf.autoEmailMinFit;
+          wf.autoFindEmails && !result.hasEmail && result.fitRating10 >= emailMinRating;
         const queueDeepResearch =
           !queueEmailLookup &&
           wf.autoDeepResearch &&
           result.needsDeeperResearch &&
-          result.fitScore >= wf.autoDeepResearchMinFit;
+          result.fitRating10 >= deepMinRating;
 
         if (queueEmailLookup) {
           await updateWaterfallJobItem(item.id, {
@@ -577,7 +580,7 @@ async function runImportWaterfallJobSlice(claimed: ClaimedResearchJob): Promise<
             wf.mode === 'import_waterfall' &&
             wf.autoDeepResearch &&
             lookup.entry.record.unknowns.some((u) => u.field === 'additional_research') &&
-            lookup.entry.record.fit.score >= wf.autoDeepResearchMinFit;
+            fitScoreToRating10(lookup.entry.record.fit.score) >= fitScoreToRating10(wf.autoDeepResearchMinFit, 6);
 
           if (shouldDeepResearch) {
             await updateWaterfallJobItem(item.id, {

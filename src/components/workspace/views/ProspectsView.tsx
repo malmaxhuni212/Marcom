@@ -46,6 +46,7 @@ import {
   resolveLeadRating,
 } from '@/marcom/agents/research/search-learning';
 import {
+  fitScoreToRating10,
   getLeadRatingDefinition,
   LEAD_RATING_SCALE,
   LEAD_RATING_SCORES,
@@ -694,8 +695,8 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
   const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
   const [gapFilter, setGapFilter] = useState<
-    'all' | 'high_fit' | 'missing_email' | 'needs_research' | 'low_fit'
-  >('all');
+    'high_fit' | 'needs_research' | 'low_fit' | null
+  >(null);
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOrder>('newest');
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
@@ -1551,27 +1552,42 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     return true;
   };
 
-  const entryHasEmail = (entry: ResearchEntry): boolean =>
-    entry.record.public_contact.some((c) => c.kind === 'email' && c.value.includes('@')) ||
-    (entry.record.key_contacts ?? []).some((kc) => Boolean(kc.email && kc.email.includes('@')));
-
-  const entryNeedsResearch = (entry: ResearchEntry): boolean =>
-    entry.record.unknowns.some((u) => u.field === 'additional_research');
+  const waterfallBucketOf = (
+    entry: ResearchEntry,
+  ): 'high_fit' | 'needs_research' | 'low_fit' | null => {
+    const leadStatus = resolveLeadStatus(entry, sentIds);
+    // Only categorize leads that are not personalized, sent, rejected, qualified, or engaged
+    if (
+      leadStatus === 'personalized' ||
+      leadStatus === 'sent' ||
+      leadStatus === 'rejected' ||
+      leadStatus === 'qualified' ||
+      leadStatus === 'engaged'
+    ) {
+      return null;
+    }
+    if (
+      leadStatus === 'more_research' ||
+      entry.record.unknowns.some((u) => u.field === 'additional_research')
+    ) {
+      return 'needs_research';
+    }
+    const rating10 = fitScoreToRating10(entry.record.fit?.score);
+    return rating10 >= 6 ? 'high_fit' : 'low_fit';
+  };
 
   const gapCounts = useMemo(() => {
     let highFit = 0;
-    let missingEmail = 0;
     let needsResearch = 0;
     let lowFit = 0;
     for (const entry of research) {
-      const score = entry.record.fit?.score ?? 0;
-      if (score >= 70) highFit += 1;
-      if (score < 50) lowFit += 1;
-      if (!entryHasEmail(entry)) missingEmail += 1;
-      if (entryNeedsResearch(entry)) needsResearch += 1;
+      const bucket = waterfallBucketOf(entry);
+      if (bucket === 'high_fit') highFit += 1;
+      else if (bucket === 'needs_research') needsResearch += 1;
+      else if (bucket === 'low_fit') lowFit += 1;
     }
-    return { highFit, missingEmail, needsResearch, lowFit };
-  }, [research]);
+    return { highFit, needsResearch, lowFit };
+  }, [research, sentIds]);
 
   const visible = useMemo(() => {
     const filtered = research.filter((entry) => {
@@ -1581,10 +1597,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       if (tab !== 'all' && leadStatus !== tab) {
         return false;
       }
-      if (gapFilter === 'high_fit' && (entry.record.fit?.score ?? 0) < 70) return false;
-      if (gapFilter === 'low_fit' && (entry.record.fit?.score ?? 0) >= 50) return false;
-      if (gapFilter === 'missing_email' && entryHasEmail(entry)) return false;
-      if (gapFilter === 'needs_research' && !entryNeedsResearch(entry)) return false;
+      if (gapFilter && waterfallBucketOf(entry) !== gapFilter) {
+        return false;
+      }
       if (!matchesFilters(entry, filters)) return false;
       if (effectiveQuery) {
         const hay = meta?.searchHaystack ?? `${prospectName(entry)} ${entry.record.summary ?? ''}`.toLowerCase();
@@ -2163,7 +2178,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
             })}
           </div>
 
-          {/* Waterfall Triage & Gap Filter Pills */}
+          {/* Waterfall Triage Filter Pills (only unworked leads: not personalized/sent/rejected/qualified/engaged) */}
           {research.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A909C]">
@@ -2171,11 +2186,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               </span>
               {(
                 [
-                  { id: 'all', label: 'All leads', count: research.length },
-                  { id: 'high_fit', label: 'High fit (70+)', count: gapCounts.highFit },
-                  { id: 'missing_email', label: 'Missing email', count: gapCounts.missingEmail },
+                  { id: 'high_fit', label: 'High fit (6–10)', count: gapCounts.highFit },
                   { id: 'needs_research', label: 'Needs deeper research', count: gapCounts.needsResearch },
-                  { id: 'low_fit', label: 'Low fit (<50)', count: gapCounts.lowFit },
+                  { id: 'low_fit', label: 'Low fit (1–5)', count: gapCounts.lowFit },
                 ] as const
               ).map((pill) => {
                 const active = gapFilter === pill.id;
@@ -2183,7 +2196,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   <button
                     key={pill.id}
                     type="button"
-                    onClick={() => setGapFilter(pill.id)}
+                    onClick={() => setGapFilter(active ? null : pill.id)}
                     className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition ${
                       active
                         ? 'border-[#5ED3DF] bg-[#12313A] text-[#9BE6EE]'
@@ -2461,67 +2474,6 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                 >
                   Clear
                 </button>
-                {!isGuest && (() => {
-                  const missingEmailIds = selectedVisibleIds.filter((id) => {
-                    const entry = researchByRecordId.get(id);
-                    return entry && !entryHasEmail(entry);
-                  });
-                  const jobBusy = researchRun?.status === 'running';
-                  return (
-                    <>
-                      {missingEmailIds.length > 0 && (
-                        <button
-                          type="button"
-                          disabled={jobBusy}
-                          onClick={async () => {
-                            setActionError(null);
-                            try {
-                              await startLeadEnrichment({
-                                mode: 'find_emails',
-                                recordIds: missingEmailIds,
-                              });
-                              setCheckedIds({});
-                              setActionNotice(
-                                `Started Stage 3 email lookup for ${missingEmailIds.length} lead${missingEmailIds.length === 1 ? '' : 's'}.`,
-                              );
-                            } catch (err) {
-                              setActionError((err as Error).message);
-                            }
-                          }}
-                          className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#2E6B75] bg-[#12313A] px-3.5 text-xs font-semibold text-[#9BE6EE] transition hover:bg-[#183D48] disabled:opacity-45"
-                          title="Stage 3: Lightweight Perplexity email lookup for selected leads without an email"
-                        >
-                          <Icon name="mail" size={14} />
-                          Find Emails ({missingEmailIds.length})
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={jobBusy}
-                        onClick={async () => {
-                          setActionError(null);
-                          try {
-                            await startLeadEnrichment({
-                              mode: 'deep_research',
-                              recordIds: selectedVisibleIds,
-                            });
-                            setCheckedIds({});
-                            setActionNotice(
-                              `Started Stage 4 deep research for ${selectedVisibleIds.length} lead${selectedVisibleIds.length === 1 ? '' : 's'}.`,
-                            );
-                          } catch (err) {
-                            setActionError((err as Error).message);
-                          }
-                        }}
-                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#3B3577] bg-[#211E3A] px-3.5 text-xs font-semibold text-[#CFC8FF] transition hover:bg-[#2B2752] disabled:opacity-45"
-                        title="Stage 4: Run full Perplexity deep research on selected leads (preserving imported emails & links)"
-                      >
-                        <Icon name="search" size={14} />
-                        Deep Research ({selectedVisibleIds.length})
-                      </button>
-                    </>
-                  );
-                })()}
                 {tab === 'sent' ? (
                   <button
                     type="button"
@@ -2962,6 +2914,46 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                     className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-[10px] border-0 bg-[#26224A] text-[#CFC8FF] transition hover:bg-[#322D5E]"
                                   >
                                     <Icon name="message" size={16} />
+                                  </button>
+                                </>
+                              ) : waterfallBucketOf(entry) === 'needs_research' ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    aria-label={`More research for ${name}`}
+                                    title="Run more research so MARCOM can classify this lead as High fit or Low fit"
+                                    disabled={researchRun?.status === 'running'}
+                                    onClick={async () => {
+                                      setActionError(null);
+                                      try {
+                                        if (!isGuest) {
+                                          await startLeadEnrichment({
+                                            mode: 'deep_research',
+                                            recordIds: [id],
+                                          });
+                                          setActionNotice(
+                                            `Running more research on ${name} to categorize as High fit or Low fit…`,
+                                          );
+                                        } else {
+                                          await handleRunResearchForLead(entry);
+                                        }
+                                      } catch (err) {
+                                        setActionError((err as Error).message);
+                                      }
+                                    }}
+                                    className="inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[#3B3577] bg-[#211E3A] px-2.5 text-xs font-semibold text-[#CFC8FF] transition hover:bg-[#2B2752] disabled:opacity-50"
+                                  >
+                                    <Icon name="search" size={13} />
+                                    More research
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Review ${name}`}
+                                    title="Configure personalization settings & inspect research details"
+                                    onClick={() => openPersonalizationConfig([id])}
+                                    className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-[10px] border-0 bg-[#3A2F17] text-[#F2C36B] transition hover:bg-[#4A3B1C]"
+                                  >
+                                    <Icon name="review" size={16} />
                                   </button>
                                 </>
                               ) : (
@@ -6013,7 +6005,7 @@ function LeadRatingTransitionDialog({
             </span>
           </div>
           <span className="shrink-0 rounded-lg bg-[#1F232B] px-2.5 py-1 text-xs font-semibold text-[#C9CDD4]">
-            AI Fit: {entry.record.fit.score}/100
+            AI Fit: {fitScoreToRating10(entry.record.fit.score)}/10
           </span>
         </div>
 

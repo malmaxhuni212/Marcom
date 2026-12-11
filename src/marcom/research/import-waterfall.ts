@@ -26,6 +26,11 @@ import {
   runResearchAgent,
 } from '@/marcom/agents/research/agent';
 import { buildResearchAgentLearningPromptBlock } from '@/marcom/agents/research/search-learning';
+import {
+  fitScoreToRating10,
+  rating10ToFitScore,
+  type LeadRatingScore,
+} from './rating-scale';
 import type { ImportedLeadInput } from './csv-import';
 import {
   detectSocialPlatform,
@@ -42,6 +47,7 @@ export const IMPORT_STAGE1_CONCURRENCY = 6;
 export interface AnalyzedImportedLead {
   entry: ResearchEntry;
   hasEmail: boolean;
+  fitRating10: LeadRatingScore;
   fitScore: number;
   needsDeeperResearch: boolean;
   deepResearchReason: string | null;
@@ -54,6 +60,7 @@ interface BatchTriageItemOutput {
   organisation?: string | null;
   country?: string | null;
   location?: string | null;
+  fit_rating?: number;
   fit_score?: number;
   fit_rationale?: string;
   reason_for_relevance?: string | null;
@@ -71,12 +78,6 @@ function fitBandForScore(score: number): ResearchRecord['fit']['band'] {
   if (score >= 41) return 'possible';
   if (score >= 21) return 'weak';
   return 'irrelevant';
-}
-
-function clampScore(value: unknown, fallback = 50): number {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(0, Math.min(100, Math.round(n)));
 }
 
 function cleanStringArray(value: unknown, max = 5): string[] {
@@ -248,7 +249,9 @@ function buildEntryFromTriage(params: {
   }
 
   const primaryEvidenceSources = pageSourceIds.length > 0 ? [pageSourceIds[0], 'CSV'] : ['CSV'];
-  const fitScore = clampScore(triage?.fit_score, site.fetchedOk ? 55 : 45);
+  const rawFitInput = triage?.fit_rating ?? triage?.fit_score;
+  const fitRating10 = fitScoreToRating10(rawFitInput, site.fetchedOk ? 6 : 5);
+  const fitScore = rating10ToFitScore(fitRating10);
   const summary =
     triage?.summary?.trim() ||
     [lead.name, lead.role, lead.organisation, lead.notes?.slice(0, 220)].filter(Boolean).join(' — ');
@@ -391,6 +394,7 @@ function buildEntryFromTriage(params: {
   return {
     entry,
     hasEmail,
+    fitRating10,
     fitScore,
     needsDeeperResearch,
     deepResearchReason,
@@ -457,9 +461,9 @@ export async function analyzeImportedLeadBatch(input: {
   const systemPrompt = [
     'You are MARCOM Lead Triage Analyst. Evaluate a batch of imported leads strictly from their CSV fields and directly fetched website snippets.',
     'Never invent facts, emails, or URLs not present in the provided input.',
-    'Score each lead fit_score (0-100) strictly on alignment with the project objective, target criteria, exclusions, and any 1-10 human rating calibration. Do NOT lower fit_score solely because an email address is missing.',
-    'Flag needs_deeper_research=true ONLY when the lead looks potentially relevant (or uncertain) AND the provided CSV + fetched website text is too thin, blocked (e.g. LinkedIn-only), or lacks concrete details needed for outreach personalization.',
-    'Return ONLY a JSON object: {"results":[{"index":0,"entity_kind":"person|organisation","role":null,"organisation":null,"country":null,"location":null,"fit_score":75,"fit_rationale":"...","reason_for_relevance":"...","summary":"...","work_and_projects":["..."],"achievements":["..."],"background":["..."],"needs_deeper_research":false,"deep_research_reason":null}]}',
+    'Rate each lead fit_rating as an integer from 1 to 10 matching MARCOM\'s 1–10 lead rating scale (1 = Hard Exclude, 2 = Strong Exclude, 3 = Soft Exclude, 4 = Below Threshold, 5 = Borderline, 6 = Baseline Good, 7 = Strong Fit, 8 = High-Priority Target, 9 = Top-Tier Target, 10 = Ideal Benchmark). Base fit_rating strictly on alignment with the project objective, target criteria, exclusions, and any 1–10 human rating calibration. Do NOT lower fit_rating solely because an email address is missing.',
+    'Flag needs_deeper_research=true ONLY when the provided CSV + fetched website text is too thin, blocked (e.g. LinkedIn-only), or lacks concrete details needed to confidently classify the lead as High fit (6–10) or Low fit (1–5).',
+    'Return ONLY a JSON object: {"results":[{"index":0,"entity_kind":"person|organisation","role":null,"organisation":null,"country":null,"location":null,"fit_rating":8,"fit_rationale":"...","reason_for_relevance":"...","summary":"...","work_and_projects":["..."],"achievements":["..."],"background":["..."],"needs_deeper_research":false,"deep_research_reason":null}]}',
   ].join('\n');
 
   const results: AnalyzedImportedLead[] = [];
@@ -907,6 +911,13 @@ export async function runSelectiveDeepResearch(input: {
       !(u.field === 'email' && mergedContacts.some((c) => c.kind === 'email')),
   );
 
+  const nextLeadStatus =
+    entry.lead_status === 'more_research' ? ('to_review' as const) : entry.lead_status;
+  const nextReview =
+    entry.review?.status === 'enrichment_requested'
+      ? { ...entry.review, status: 'needs_review' as const }
+      : entry.review;
+
   return {
     ...fresh,
     record: {
@@ -918,8 +929,8 @@ export async function runSelectiveDeepResearch(input: {
       sources: mergedSources,
       unknowns: mergedUnknowns,
     },
-    review: entry.review,
-    lead_status: entry.lead_status,
+    review: nextReview,
+    lead_status: nextLeadStatus,
     lead_rating: entry.lead_rating,
     batch_id: entry.batch_id,
     batch_number: entry.batch_number,

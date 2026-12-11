@@ -63,11 +63,9 @@ export default function ImportLeadsDialog() {
   const [targetId, setTargetId] = useState(importDialog.targetId ?? targets[0]?.id ?? '');
   const [mappingOverride, setMappingOverride] = useState<ImportColumnMapping | null>(null);
   const [skipDuplicates, setSkipDuplicates] = useState(true);
-  // Stages 3 & 4 are explicitly UNCHECKED by default to keep spend minimal until reviewed.
+  // Stage 3 is explicitly UNCHECKED by default to keep spend minimal until reviewed.
   const [autoFindEmails, setAutoFindEmails] = useState(false);
-  const [autoEmailMinFit, setAutoEmailMinFit] = useState(65);
-  const [autoDeepResearch, setAutoDeepResearch] = useState(false);
-  const [autoDeepResearchMinFit, setAutoDeepResearchMinFit] = useState(60);
+  const [autoEmailMinFit, setAutoEmailMinFit] = useState(7);
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -166,8 +164,7 @@ export default function ImportLeadsDialog() {
         skipDuplicates,
         autoFindEmails,
         autoEmailMinFit,
-        autoDeepResearch,
-        autoDeepResearchMinFit,
+        autoDeepResearch: false,
       });
       if (ok) {
         closeImportLeads();
@@ -407,11 +404,11 @@ export default function ImportLeadsDialog() {
           </div>
         )}
 
-        {/* 4-Stage Waterfall Controls */}
+        {/* Waterfall Controls */}
         <div className="flex flex-col gap-3 rounded-2xl border border-[#2A2F39] bg-[#0E1014] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-[#9BE6EE]">
-              4-Stage Waterfall Settings
+              Waterfall Import Settings
             </span>
             <span className="text-[11px] text-[#8A909C]">
               {leadsToProcess > 0
@@ -428,9 +425,9 @@ export default function ImportLeadsDialog() {
               </p>
             </div>
             <div className="rounded-xl border border-[#1F4A33] bg-[#10261B]/60 px-3 py-2.5 text-xs">
-              <div className="font-semibold text-[#8EE6B6]">Stage 2 · Batched Fit Analysis</div>
+              <div className="font-semibold text-[#8EE6B6]">Stage 2 · Batched Fit Analysis (1–10)</div>
               <p className="m-0 mt-0.5 text-[11px] text-[#A7ADB8]">
-                Always on — scores all leads (0–100) in cheap batches of 10 and flags email/research gaps.
+                Always on — rates all leads (1–10) in cheap batches of 10 and categorizes High fit, Low fit, or Needs deeper research.
               </p>
             </div>
           </div>
@@ -449,54 +446,22 @@ export default function ImportLeadsDialog() {
                   Stage 3 · Auto-search missing emails (optional)
                 </span>
                 <span className="text-[11px] text-[#8A909C]">
-                  Runs 1 lightweight search only on high-fit leads still missing an email after Stage 1. Leave unchecked to trigger manually later.
+                  Runs 1 lightweight search only on high-fit leads still missing an email after Stage 1.
                 </span>
               </span>
             </label>
             {autoFindEmails && (
               <label className="flex items-center gap-1.5 text-xs text-[#C9CDD4]">
-                <span>Min Fit ≥</span>
+                <span>Min Rating ≥</span>
                 <input
                   type="number"
-                  min={0}
-                  max={100}
+                  min={1}
+                  max={10}
                   value={autoEmailMinFit}
-                  onChange={(e) => setAutoEmailMinFit(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
-                  className="w-16 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2 py-1 text-center text-xs text-[#F1F2F4]"
+                  onChange={(e) => setAutoEmailMinFit(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                  className="w-14 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2 py-1 text-center text-xs text-[#F1F2F4]"
                 />
-              </label>
-            )}
-          </div>
-
-          {/* Stage 4 Toggle (Unchecked by default) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#22262E] bg-[#141720] px-3.5 py-2.5">
-            <label className="flex cursor-pointer items-start gap-2.5 text-xs">
-              <input
-                type="checkbox"
-                checked={autoDeepResearch}
-                onChange={(e) => setAutoDeepResearch(e.target.checked)}
-                className="mt-0.5 h-4 w-4 accent-[#5ED3DF]"
-              />
-              <span className="flex flex-col gap-0.5">
-                <span className="font-semibold text-[#F1F2F4]">
-                  Stage 4 · Auto-deep-research thin/blocked leads (optional)
-                </span>
-                <span className="text-[11px] text-[#8A909C]">
-                  Runs full Perplexity research only on high-fit leads with sparse or LinkedIn-only info. Leave unchecked to trigger manually later.
-                </span>
-              </span>
-            </label>
-            {autoDeepResearch && (
-              <label className="flex items-center gap-1.5 text-xs text-[#C9CDD4]">
-                <span>Min Fit ≥</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={autoDeepResearchMinFit}
-                  onChange={(e) => setAutoDeepResearchMinFit(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
-                  className="w-16 rounded-lg border border-[#2A2F39] bg-[#0E1014] px-2 py-1 text-center text-xs text-[#F1F2F4]"
-                />
+                <span className="text-[11px] text-[#8A909C]">/10</span>
               </label>
             )}
           </div>

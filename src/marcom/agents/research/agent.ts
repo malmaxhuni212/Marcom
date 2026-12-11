@@ -137,7 +137,7 @@ function buildUserPrompt(
     t.description ? `TARGET DESCRIPTION: ${clip(t.description, 250)}` : '',
     `QUALIFICATION CRITERIA (assess each):\n${list([...plan.qualification_criteria, ...plan.criteria_needing_definition])}`,
     `EXCLUSIONS (flag if hit):\n${list(plan.exclusion_criteria)}`,
-    `FIT SCORING: Provide a fit_score integer from 0 to 100 assessing how well this prospect satisfies the project objective and qualification criteria based strictly on verified evidence (0-20: irrelevant, 21-40: weak, 41-60: possible, 61-80: strong, 81-100: highly relevant). Explain your qualification reasoning in fit_rationale. IMPORTANT: Do NOT lower the fit score because contact info (email/phone) is missing — fit evaluates background and criteria match. Record missing contact routes in unknowns.`,
+    `FIT SCORING: Provide a fit_score integer from 1 to 10 matching MARCOM's 1–10 lead rating scale (1-2: Hard/Strong Exclude, 3-4: Soft Exclude / Below Threshold, 5: Borderline, 6: Baseline Good, 7: Strong Fit, 8: High-Priority Target, 9: Top-Tier Target, 10: Ideal Benchmark) based strictly on verified evidence. Explain your qualification reasoning in fit_rationale. IMPORTANT: Do NOT lower the rating because contact info (email/phone) is missing — fit evaluates background and criteria match. Record missing contact routes in unknowns.`,
     `FIELDS TO FIND:\n${list(fields, 10)}`,
     plan.preferred_source_types.length ? `PREFERRED SOURCES: ${plan.preferred_source_types.slice(0, 8).join('; ')}` : '',
     requestedTargets.length
@@ -328,7 +328,7 @@ function buildEvidence(
 
 const NORMALIZER_SYSTEM = `Convert the research notes into ONE JSON object with exactly these keys:
 {"name","entity_kind","identity_verified","role","organisation","country","location","websites":[{"url","type","title"}],"social_profiles":[{"platform","profile_url","username","display_name","verified_status","confidence","source_ids"}],"public_contact":[{"kind","value","is_professional","source_ids","confidence"}],"key_contacts":[{"name","role","department","email","linkedin_url","phone","relevance","source_ids","confidence"}],"background":["string"],"work_and_projects":["string"],"achievements":["string"],"industry_activity":["string"],"criteria":[{"criterion","status","note","sources"}],"evidence":[{"claim","field","sources","confidence","quote"}],"sources":[{"id","url","title","type"}],"unknowns":[{"field","reason"}],"contradictions","fit_score","fit_rationale","summary","confidence"}
-Use ONLY information present in the notes. Never add facts, URLs or contacts. Missing = null or []. Output JSON only. fit_score must be an integer 0-100 reflecting qualification criteria met.`;
+Use ONLY information present in the notes. Never add facts, URLs or contacts. Missing = null or []. Output JSON only. fit_score must be an integer 1-10 reflecting qualification criteria met.`;
 
 export async function runResearchAgent(input: RunResearchInput): Promise<ResearchEntry> {
   const { projectId, brief, seed, store, searchProvider, llmProvider } = input;

@@ -775,6 +775,7 @@ export async function saveResearch(
         set: {
           configVersionId: campaign.activeConfigVersionId!,
           researchStatus: status,
+          ...(entry.lead_status ? { leadStatus: entry.lead_status } : {}),
           fitSummary: entry.record.reason_for_relevance ?? entry.record.summary,
           customFields: {
             schemaVersion: 1,

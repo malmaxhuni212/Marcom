@@ -17,6 +17,7 @@ import {
   MAX_IMPORT_LEADS,
   type ImportedLeadInput,
 } from '@/marcom/research/csv-import';
+import { fitScoreToRating10 } from '@/marcom/research/rating-scale';
 import { runQueuedResearchJob } from '@/marcom/research/job-runner';
 import { safeResearchLog } from '@/marcom/research/safe-error';
 import { dispatchNetlifyResearchWorker } from '@/marcom/research/worker-dispatch';
@@ -32,9 +33,9 @@ const ImportLeadsRequestSchema = z.object({
   leads: z.array(ImportedLeadInputSchema).min(1).max(MAX_IMPORT_LEADS),
   skip_duplicates: z.boolean().optional().default(true),
   auto_find_emails: z.boolean().optional().default(false),
-  auto_email_min_fit: z.number().int().min(0).max(100).optional().default(65),
+  auto_email_min_fit: z.number().int().min(1).max(100).optional().default(7),
   auto_deep_research: z.boolean().optional().default(false),
-  auto_deep_research_min_fit: z.number().int().min(0).max(100).optional().default(60),
+  auto_deep_research_min_fit: z.number().int().min(1).max(100).optional().default(6),
 });
 
 async function runLocalWorkerLoop(jobId: string): Promise<void> {
@@ -125,7 +126,6 @@ export async function POST(request: Request, { params }: RouteContext) {
     skip_duplicates: skipDuplicates,
     auto_find_emails: autoFindEmails,
     auto_email_min_fit: autoEmailMinFit,
-    auto_deep_research: autoDeepResearch,
     auto_deep_research_min_fit: autoDeepResearchMinFit,
   } = parsed.data;
 
@@ -181,9 +181,9 @@ export async function POST(request: Request, { params }: RouteContext) {
       idempotencyKey,
       items: leadsToQueue.map((lead) => ({ stage: 'triage', lead })),
       autoFindEmails,
-      autoEmailMinFit,
-      autoDeepResearch,
-      autoDeepResearchMinFit,
+      autoEmailMinFit: fitScoreToRating10(autoEmailMinFit, 7),
+      autoDeepResearch: false,
+      autoDeepResearchMinFit: fitScoreToRating10(autoDeepResearchMinFit, 6),
       duplicatesSkipped,
       searchProvider: 'csv_import',
     });
