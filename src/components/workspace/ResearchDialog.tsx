@@ -19,6 +19,7 @@ export default function ResearchDialog() {
 
   const [targetId, setTargetId] = useState(researchDialog.targetId ?? targets[0]?.id ?? '');
   const [count, setCount] = useState(initialCount);
+  const [countInput, setCountInput] = useState(String(initialCount));
   const [name, setName] = useState('');
 
   if (!researchDialog.open || !bundle) return null;
@@ -27,7 +28,13 @@ export default function ResearchDialog() {
   const selected = targets.find((target) => target.id === targetId) ?? targets[0];
   const projectName = bundle.project.name;
   const quotaExhausted = Boolean(isGuest && guestQuota?.research.isExhausted);
-  const effectiveCount = Math.min(count, maxAllowed);
+  const effectiveCount = Math.max(1, Math.min(count, maxAllowed));
+
+  const applyCount = (next: number) => {
+    const clamped = Math.max(1, Math.min(maxAllowed, Math.floor(next)));
+    setCount(clamped);
+    setCountInput(String(clamped));
+  };
 
   const submit = () => {
     if (!selected || running || quotaExhausted) return;
@@ -121,10 +128,48 @@ export default function ResearchDialog() {
                     : 'Duplicates are skipped'}
               </span>
             </span>
-            <span className="flex items-center gap-1">
-              <button type="button" aria-label="Fewer" disabled={Boolean(name.trim()) || effectiveCount <= 1 || quotaExhausted} onClick={() => setCount((value) => Math.max(1, Math.min(value, maxAllowed) - 1))} className="h-9 w-9 rounded-[10px] border border-[#2A2F39] bg-[#171A20] text-lg text-[#F1F2F4] disabled:opacity-40">−</button>
-              <span className="w-9 text-center text-base font-semibold text-[#F1F2F4]">{name.trim() ? 1 : effectiveCount}</span>
-              <button type="button" aria-label="More" disabled={Boolean(name.trim()) || effectiveCount >= maxAllowed || quotaExhausted} onClick={() => setCount((value) => Math.min(maxAllowed, value + 1))} className="h-9 w-9 rounded-[10px] border border-[#2A2F39] bg-[#171A20] text-lg text-[#F1F2F4] disabled:opacity-40">+</button>
+            <span className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Fewer"
+                disabled={Boolean(name.trim()) || effectiveCount <= 1 || quotaExhausted}
+                onClick={() => applyCount(effectiveCount - 1)}
+                className="h-9 w-9 rounded-[10px] border border-[#2A2F39] bg-[#171A20] text-lg text-[#F1F2F4] disabled:opacity-40"
+              >
+                −
+              </button>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="Number of prospects to research"
+                disabled={Boolean(name.trim()) || quotaExhausted}
+                value={name.trim() ? '1' : countInput}
+                onFocus={(event) => event.currentTarget.select()}
+                onChange={(event) => {
+                  const digits = event.target.value.replace(/[^0-9]/g, '');
+                  if (!digits) {
+                    setCountInput('');
+                    return;
+                  }
+                  const parsed = Math.min(maxAllowed, Number.parseInt(digits, 10));
+                  setCount(Math.max(1, parsed));
+                  setCountInput(String(parsed));
+                }}
+                onBlur={() => {
+                  const parsed = Number.parseInt(countInput, 10);
+                  applyCount(Number.isFinite(parsed) && parsed >= 1 ? parsed : effectiveCount);
+                }}
+                className="h-9 w-12 rounded-[10px] border border-transparent bg-transparent text-center text-base font-semibold text-[#F1F2F4] outline-none transition hover:border-[#2A2F39] focus:border-[#5ED3DF] focus:bg-[#171A20] disabled:opacity-50"
+              />
+              <button
+                type="button"
+                aria-label="More"
+                disabled={Boolean(name.trim()) || effectiveCount >= maxAllowed || quotaExhausted}
+                onClick={() => applyCount(effectiveCount + 1)}
+                className="h-9 w-9 rounded-[10px] border border-[#2A2F39] bg-[#171A20] text-lg text-[#F1F2F4] disabled:opacity-40"
+              >
+                +
+              </button>
             </span>
           </div>
           <label className="flex flex-col justify-center gap-1 rounded-[14px] border border-[#2A2F39] bg-[#0E1014] px-3.5 py-2.5">
