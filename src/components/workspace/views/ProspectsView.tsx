@@ -1598,10 +1598,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       const id = entry.record.record_id;
       const meta = rowMetaById.get(id);
       const leadStatus = resolveLeadStatus(entry, sentIds);
-      if (tab !== 'all' && leadStatus !== tab) {
-        return false;
-      }
-      if (gapFilter && waterfallBucketOf(entry) !== gapFilter) {
+      if (gapFilter) {
+        if (waterfallBucketOf(entry) !== gapFilter) return false;
+      } else if (tab !== 'all' && leadStatus !== tab) {
         return false;
       }
       if (!matchesFilters(entry, filters)) return false;
@@ -1837,8 +1836,14 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     { id: 'rejected', label: `Rejected · ${counts.rejected}` },
   ];
 
-  const isApprovedTab = tab === 'personalized';
-  const showDualBanners = tab === 'all' && (counts.to_review > 0 || counts.personalized > 0);
+  const isApprovedTab = !gapFilter && tab === 'personalized';
+  const showDualBanners = !gapFilter && tab === 'all' && (counts.to_review > 0 || counts.personalized > 0);
+  const showSenderDetailsButton = gapFilter
+    ? gapFilter === 'high_fit' || gapFilter === 'medium_fit'
+    : tab === 'personalized';
+  const showResearchConfigButton = gapFilter
+    ? gapFilter === 'low_fit' || gapFilter === 'needs_research'
+    : tab === 'all' || tab === 'to_review' || tab === 'more_research';
 
   const handleQuickReview = () => {
     const firstInVisible = visible.find((entry) => resolveLeadStatus(entry, sentIds) === 'to_review');
@@ -2085,7 +2090,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               </div>
               <p className="m-0 text-sm text-[#A7ADB8]">{title}</p>
             </div>
-            {tab === 'personalized' || tab === 'sent' ? (
+            {showSenderDetailsButton ? (
               <button
                 type="button"
                 onClick={() => setSettingsOpen(true)}
@@ -2093,7 +2098,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               >
                 <Icon name="settings" size={15} /> Sender details
               </button>
-            ) : (
+            ) : showResearchConfigButton ? (
               <button
                 type="button"
                 onClick={() => setResearchConfigOpen(true)}
@@ -2101,7 +2106,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               >
                 <Icon name="settings" size={15} /> Research configuration
               </button>
-            )}
+            ) : null}
             {notionUrl && (
               <a
                 href={notionUrl}
@@ -2152,17 +2157,20 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
             </button>
           </header>
 
-          {/* Status tabs */}
+          {/* Status tabs (mutually exclusive with Waterfall filters — only 1 category selected at a time) */}
           <div role="tablist" aria-label="Status" className="flex flex-wrap gap-2">
             {tabDefs.map((item) => {
-              const on = item.id === tab;
+              const on = !gapFilter && item.id === tab;
               return (
                 <button
                   key={item.id}
                   type="button"
                   role="tab"
                   aria-selected={on}
-                  onClick={() => setTab(item.id)}
+                  onClick={() => {
+                    setGapFilter(null);
+                    setTab(item.id);
+                  }}
                   className={`inline-flex h-[38px] items-center gap-[7px] rounded-full border px-4 text-[13px] transition-colors ${
                     on
                       ? 'border-[#F1F2F4] bg-[#F1F2F4] font-semibold text-[#0E1014]'
@@ -2433,7 +2441,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
           )}
 
           {/* Banner for More Research Tab */}
-          {tab === 'more_research' && (
+          {!gapFilter && tab === 'more_research' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#2E6B75] bg-[#12313A] py-3 pl-4 pr-3.5">
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <Icon name="search" size={17} className="text-[#5ED3DF]" />
@@ -2895,7 +2903,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                             className="w-[1%] whitespace-nowrap border-b border-[#22262E] py-3 pl-7 pr-4 text-right"
                           >
                             <div className="inline-flex items-center justify-end gap-2">
-                              {status === 'shortlisted' || isSent || tab === 'personalized' || tab === 'sent' ? (
+                              {status === 'shortlisted' || isSent || (!gapFilter && (tab === 'personalized' || tab === 'sent')) ? (
                                 <>
                                   <button
                                     type="button"
