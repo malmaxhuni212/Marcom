@@ -21,14 +21,11 @@ import { resolveImportTriageProvider } from '@/marcom/ai/provider-factory';
 import { enforceRequestedModelAccess } from '@/marcom/ai/tier';
 import {
   areTargetsSeparatedIntoAuthorsAndSponsors,
-  AUTHORS_TARGET_ID,
-  AUTHORS_TARGET_LABEL,
   buildAuthorsAndSponsorsBrief,
   classifyProspectsWithAiRefinement,
   computeCampaignAnalytics,
   remapCategoryTemplatesForAuthorsSponsors,
-  SPONSORS_TARGET_ID,
-  SPONSORS_TARGET_LABEL,
+  targetMetaForCategory,
   type MayaCategoryKey,
   type ProspectCategoryClassification,
 } from '@/marcom/research/author-sponsor-classifier';
@@ -43,16 +40,17 @@ const CategorizeEntrantsRequestSchema = z.strictObject({
   mode: z.enum(['separate_and_analyze', 'override_prospects']).default('separate_and_analyze'),
   useAiRefinement: z.boolean().optional().default(true),
   useAiForAll: z.boolean().optional().default(false),
-  overrides: z.record(z.string(), z.enum(['authors', 'sponsors'])).optional(),
+  overrides: z
+    .record(z.string(), z.enum(['authors', 'sponsors', 'publishing_organisations']))
+    .optional(),
 });
 
 function assignmentForCategory(
   recordId: string,
   category: MayaCategoryKey,
 ): ProspectCategoryAssignment {
-  return category === 'authors'
-    ? { recordId, targetId: AUTHORS_TARGET_ID, targetType: AUTHORS_TARGET_LABEL }
-    : { recordId, targetId: SPONSORS_TARGET_ID, targetType: SPONSORS_TARGET_LABEL };
+  const { targetId, targetType } = targetMetaForCategory(category);
+  return { recordId, targetId, targetType };
 }
 
 /**
@@ -147,14 +145,14 @@ export async function POST(request: Request, { params }: RouteContext): Promise<
     classifications = aiClassified.map((item) => {
       const forced = overrides?.[item.recordId];
       if (!forced) return item;
-      const isAuthor = forced === 'authors';
+      const { targetId, targetType } = targetMetaForCategory(forced);
       return {
         ...item,
         category: forced,
-        targetId: isAuthor ? AUTHORS_TARGET_ID : SPONSORS_TARGET_ID,
-        targetType: isAuthor ? AUTHORS_TARGET_LABEL : SPONSORS_TARGET_LABEL,
+        targetId,
+        targetType,
         confidence: 'high',
-        reason: `Manually assigned to ${isAuthor ? AUTHORS_TARGET_LABEL : SPONSORS_TARGET_LABEL}`,
+        reason: `Manually assigned to ${targetType}`,
         needsUpdate: true,
         classifiedBy: 'manual',
       };
@@ -215,8 +213,10 @@ export async function POST(request: Request, { params }: RouteContext): Promise<
     updatedPersonalizations,
     authorsCount: analytics.authorsVsSponsors.authors.found,
     sponsorsCount: analytics.authorsVsSponsors.sponsors.found,
+    publishingOrganisationsCount: analytics.authorsVsSponsors.publishingOrganisations.found,
     authorsEmailsSent: analytics.authorsVsSponsors.authors.emailsSent,
     sponsorsEmailsSent: analytics.authorsVsSponsors.sponsors.emailsSent,
+    publishingOrganisationsEmailsSent: analytics.authorsVsSponsors.publishingOrganisations.emailsSent,
     analytics,
     classifications:
       classifications.length > 0 ? classifications : analytics.authorsVsSponsors.classifications,

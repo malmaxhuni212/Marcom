@@ -30,10 +30,10 @@ type AuditFilter =
   | 'all'
   | 'authors'
   | 'sponsors'
+  | 'publishing_organisations'
   | 'sent'
   | 'engaged'
   | 'qualified'
-  | 'personalized'
   | 'to_review'
   | 'rejected'
   | 'needs_sync';
@@ -46,8 +46,10 @@ interface CategorizeApiResponse {
   updatedPersonalizations?: number;
   authorsCount?: number;
   sponsorsCount?: number;
+  publishingOrganisationsCount?: number;
   authorsEmailsSent?: number;
   sponsorsEmailsSent?: number;
+  publishingOrganisationsEmailsSent?: number;
 }
 
 function pctOf(part: number, total: number): number {
@@ -60,7 +62,6 @@ function StatusDistributionBar({
   sentOnly,
   engaged,
   qualified,
-  personalized,
   toReview,
   moreResearch,
   rejected,
@@ -69,7 +70,6 @@ function StatusDistributionBar({
   sentOnly: number;
   engaged: number;
   qualified: number;
-  personalized: number;
   toReview: number;
   moreResearch: number;
   rejected: number;
@@ -78,7 +78,6 @@ function StatusDistributionBar({
     { key: 'qualified', label: 'Qualified', count: qualified, color: '#5BD69A' },
     { key: 'engaged', label: 'Engaged', count: engaged, color: '#5ED3DF' },
     { key: 'sent', label: 'Sent', count: sentOnly, color: '#9BE6EE' },
-    { key: 'personalized', label: 'Personalized', count: personalized, color: '#B1A6FF' },
     { key: 'to_review', label: 'To review', count: toReview, color: '#F2C36B' },
     { key: 'more_research', label: 'Needs deeper research', count: moreResearch, color: '#F2A46B' },
     { key: 'rejected', label: 'Rejected', count: rejected, color: '#F28B82' },
@@ -133,7 +132,8 @@ function CategorySplitCard({
   badgeLabel: string;
 }) {
   const sharePct = pctOf(metrics.found, totalCampaignFound);
-  const waitingTotal = metrics.toReview + metrics.moreResearch;
+  const toReviewUnsent = metrics.toReview + metrics.personalized;
+  const waitingTotal = toReviewUnsent + metrics.moreResearch;
 
   return (
     <div className={`${inset} flex flex-col gap-4 p-5`}>
@@ -178,7 +178,7 @@ function CategorySplitCard({
       </div>
 
       {/* Exact breakdown of where every single lead in this category sits */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         <div className="flex flex-col rounded-xl border border-[#235360]/60 bg-[#12313A]/40 px-3 py-2">
           <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#9BE6EE]">
             Sent
@@ -196,12 +196,6 @@ function CategorySplitCard({
             Qualified
           </span>
           <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.qualified}</span>
-        </div>
-        <div className="flex flex-col rounded-xl border border-[#3B3577]/60 bg-[#1F1C33]/40 px-3 py-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#B1A6FF]">
-            Personalized
-          </span>
-          <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.personalized}</span>
         </div>
         <div className="flex flex-col rounded-xl border border-[#57461F]/60 bg-[#3A2F17]/40 px-3 py-2">
           <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#F2C36B]">
@@ -223,8 +217,7 @@ function CategorySplitCard({
         sentOnly={metrics.sentOnly}
         engaged={metrics.engaged}
         qualified={metrics.qualified}
-        personalized={metrics.personalized}
-        toReview={metrics.toReview}
+        toReview={toReviewUnsent}
         moreResearch={metrics.moreResearch}
         rejected={metrics.rejected}
       />
@@ -283,11 +276,20 @@ function AnalyticsBody() {
 
       if (auditFilter === 'authors' && item.category !== 'authors') return false;
       if (auditFilter === 'sponsors' && item.category !== 'sponsors') return false;
+      if (
+        auditFilter === 'publishing_organisations' &&
+        item.category !== 'publishing_organisations'
+      )
+        return false;
       if (auditFilter === 'sent' && !isEmailSentStatus(status)) return false;
       if (auditFilter === 'engaged' && status !== 'engaged') return false;
       if (auditFilter === 'qualified' && status !== 'qualified') return false;
-      if (auditFilter === 'personalized' && status !== 'personalized') return false;
-      if (auditFilter === 'to_review' && status !== 'to_review' && status !== 'more_research')
+      if (
+        auditFilter === 'to_review' &&
+        status !== 'to_review' &&
+        status !== 'more_research' &&
+        status !== 'personalized'
+      )
         return false;
       if (auditFilter === 'rejected' && status !== 'rejected') return false;
       if (auditFilter === 'needs_sync' && !item.needsUpdate) return false;
@@ -311,7 +313,8 @@ function AnalyticsBody() {
   const split = analytics.authorsVsSponsors;
   const canPersistSplit = capabilities.canEdit && !isGuest;
   const showSplitSection = split.isApplicable || forceShowSplit;
-  const totalWaiting = analytics.totalToReview + analytics.totalMoreResearch;
+  const totalToReviewUnsent = analytics.totalToReview + analytics.totalPersonalized;
+  const totalWaiting = totalToReviewUnsent + analytics.totalMoreResearch;
 
   async function handleSeparateAndAnalyze(useAiForAll: boolean) {
     if (!canPersistSplit || syncing || reanalyzingAll) return;
@@ -340,11 +343,11 @@ function AnalyticsBody() {
 
       await reload();
       setSyncNotice(
-        `Saved to MARCOM database: ${data.authorsCount ?? split.authors.found} Authors (${data.authorsEmailsSent ?? split.authors.emailsSent} sent) and ${data.sponsorsCount ?? split.sponsors.found} Sponsors (${data.sponsorsEmailsSent ?? split.sponsors.emailsSent} sent). Updated ${data.updatedProspects ?? 0} prospect record${data.updatedProspects === 1 ? '' : 's'}.`,
+        `Saved to MARCOM database: ${data.authorsCount ?? split.authors.found} Authors (${data.authorsEmailsSent ?? split.authors.emailsSent} sent), ${data.sponsorsCount ?? split.sponsors.found} Sponsors (${data.sponsorsEmailsSent ?? split.sponsors.emailsSent} sent), and ${data.publishingOrganisationsCount ?? split.publishingOrganisations.found} Publishing Organisations (${data.publishingOrganisationsEmailsSent ?? split.publishingOrganisations.emailsSent} sent). Updated ${data.updatedProspects ?? 0} prospect record${data.updatedProspects === 1 ? '' : 's'}.`,
       );
     } catch (error) {
       setSyncError(
-        error instanceof Error ? error.message : 'Unable to save Author/Sponsor categories.',
+        error instanceof Error ? error.message : 'Unable to save campaign categories.',
       );
     } finally {
       setSyncing(false);
@@ -352,12 +355,21 @@ function AnalyticsBody() {
     }
   }
 
-  async function handleManualOverride(item: ProspectCategoryClassification) {
-    if (!canPersistSplit || overridingId) return;
-    const nextCategory: MayaCategoryKey = item.category === 'authors' ? 'sponsors' : 'authors';
+  async function handleManualOverride(
+    item: ProspectCategoryClassification,
+    nextCategory: MayaCategoryKey,
+  ) {
+    if (!canPersistSplit || overridingId || nextCategory === item.category) return;
     setOverridingId(item.recordId);
     setSyncError(null);
     setSyncNotice(null);
+
+    const nextLabel =
+      nextCategory === 'authors'
+        ? 'Authors'
+        : nextCategory === 'publishing_organisations'
+          ? 'Publishing Organisations'
+          : 'Sponsors';
 
     try {
       const response = await authenticatedFetch(
@@ -376,9 +388,7 @@ function AnalyticsBody() {
         throw new Error(data.error || `Failed to reassign ${item.name}.`);
       }
       await reload();
-      setSyncNotice(
-        `Reassigned ${item.name} to ${nextCategory === 'authors' ? 'Authors' : 'Sponsors'} in the database.`,
-      );
+      setSyncNotice(`Reassigned ${item.name} to ${nextLabel} in the database.`);
     } catch (error) {
       setSyncError(error instanceof Error ? error.message : 'Unable to update prospect category.');
     } finally {
@@ -431,7 +441,10 @@ function AnalyticsBody() {
           {showSplitSection && (
             <span className="text-xs text-[#A7ADB8]">
               <strong className="text-[#9BE6EE]">{split.authors.found} Authors</strong> ·{' '}
-              <strong className="text-[#8EE6B6]">{split.sponsors.found} Sponsors</strong>
+              <strong className="text-[#8EE6B6]">{split.sponsors.found} Sponsors</strong> ·{' '}
+              <strong className="text-[#CFC8FF]">
+                {split.publishingOrganisations.found} Publishing Orgs
+              </strong>
             </span>
           )}
         </div>
@@ -480,16 +493,6 @@ function AnalyticsBody() {
           </div>
 
           <div className={`${inset} flex flex-col gap-0.5 p-4`}>
-            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#B1A6FF]">
-              Personalized
-            </span>
-            <span className="text-[28px] font-semibold text-[#B1A6FF]">
-              {analytics.totalPersonalized}
-            </span>
-            <span className="text-[11.5px] text-[#8A909C]">Ready to send</span>
-          </div>
-
-          <div className={`${inset} flex flex-col gap-0.5 p-4`}>
             <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#F2C36B]">
               To Review
             </span>
@@ -497,7 +500,7 @@ function AnalyticsBody() {
             <span className="text-[11.5px] text-[#8A909C]">
               {analytics.totalMoreResearch > 0
                 ? `${analytics.totalMoreResearch} deeper research`
-                : 'Awaiting triage'}
+                : 'Not sent yet'}
             </span>
           </div>
 
@@ -519,29 +522,30 @@ function AnalyticsBody() {
           sentOnly={analytics.totalSentOnly}
           engaged={analytics.totalEngaged}
           qualified={analytics.totalQualified}
-          personalized={analytics.totalPersonalized}
-          toReview={analytics.totalToReview}
+          toReview={totalToReviewUnsent}
           moreResearch={analytics.totalMoreResearch}
           rejected={analytics.totalRejected}
         />
       </section>
 
-      {/* Dedicated Authors vs. Sponsors Breakdown */}
+      {/* Dedicated Authors, Sponsors & Publishing Organisations Breakdown */}
       {showSplitSection && (
         <section className={`${card} flex flex-col gap-5 p-6`}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex flex-col gap-1">
-              <Eyebrow color="#5ED3DF">Authors vs. Sponsors</Eyebrow>
+              <Eyebrow color="#5ED3DF">
+                Authors · Sponsors · Publishing Organisations
+              </Eyebrow>
               <div className="flex flex-wrap items-center gap-2.5">
                 <h2 className="m-0 text-lg font-semibold text-[#F1F2F4]">
-                  Authors &amp; Sponsors Breakdown
+                  Category Breakdown
                 </h2>
                 {split.needsDatabaseSync ? (
                   <Pill bg="#3A2F17" fg="#F2C36B">
                     <Icon name="warning" size={12} />
                     {split.unsyncedProspectCount > 0
                       ? `${split.unsyncedProspectCount} prospect${split.unsyncedProspectCount === 1 ? '' : 's'} ready to update in DB`
-                      : 'Brief categories ready to separate into Authors & Sponsors'}
+                      : 'Brief categories ready to separate into 3 categories'}
                   </Pill>
                 ) : (
                   <Pill bg="#0F3523" fg="#5BD69A">
@@ -550,10 +554,11 @@ function AnalyticsBody() {
                   </Pill>
                 )}
               </div>
-              <p className="m-0 max-w-2xl text-xs text-[#A7ADB8]">
-                Individual people default to <strong>Authors</strong> (unless explicitly corporate
-                sponsorship/CSR/grants executives) and organisations default to{' '}
-                <strong>Sponsors</strong>, ignoring legacy mixed target buckets.
+              <p className="m-0 max-w-3xl text-xs text-[#A7ADB8]">
+                Every lead is classified into <strong>Authors</strong> (individual poets &amp;
+                writers), <strong>Sponsors</strong> (corporate CSR brands, philanthropic trusts
+                &amp; foundations), or <strong>Publishing Organisations</strong> (book publishers,
+                indie/hybrid presses, author services &amp; publishing associations).
               </p>
             </div>
 
@@ -574,7 +579,7 @@ function AnalyticsBody() {
                     ) : (
                       <>
                         <Icon name="sparkle" size={14} />
-                        Separate Authors &amp; Sponsors &amp; Update Database
+                        Separate 3 Categories &amp; Update Database
                       </>
                     )}
                   </button>
@@ -616,8 +621,8 @@ function AnalyticsBody() {
             </div>
           )}
 
-          {/* Side-by-side Authors & Sponsors Cards */}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          {/* Authors, Sponsors & Publishing Organisations Cards */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             <CategorySplitCard
               metrics={split.authors}
               totalCampaignFound={analytics.totalFound}
@@ -632,7 +637,15 @@ function AnalyticsBody() {
               accentColor="#5BD69A"
               badgeBg="#0F3523"
               badgeFg="#8EE6B6"
-              badgeLabel="Organisations & Partners"
+              badgeLabel="Brands & Foundations"
+            />
+            <CategorySplitCard
+              metrics={split.publishingOrganisations}
+              totalCampaignFound={analytics.totalFound}
+              accentColor="#B1A6FF"
+              badgeBg="#211E3A"
+              badgeFg="#CFC8FF"
+              badgeLabel="Publishers & Press"
             />
           </div>
 
@@ -647,8 +660,8 @@ function AnalyticsBody() {
                 >
                   <Icon name={showAuditTable ? 'chevronDown' : 'chevronRight'} size={14} />
                   <span>
-                    Inspect every lead ({plural(split.classifications.length, 'prospect')} · Author
-                    vs. Sponsor &amp; current status)
+                    Inspect every lead ({plural(split.classifications.length, 'prospect')} ·
+                    Category &amp; current status)
                   </span>
                 </button>
 
@@ -672,10 +685,13 @@ function AnalyticsBody() {
                           { id: 'all', label: `All (${split.classifications.length})` },
                           { id: 'authors', label: `Authors (${split.authors.found})` },
                           { id: 'sponsors', label: `Sponsors (${split.sponsors.found})` },
+                          {
+                            id: 'publishing_organisations',
+                            label: `Publishing Orgs (${split.publishingOrganisations.found})`,
+                          },
                           { id: 'sent', label: `Sent (${analytics.totalEmailsSent})` },
                           { id: 'engaged', label: `Engaged (${analytics.totalEngaged})` },
                           { id: 'qualified', label: `Qualified (${analytics.totalQualified})` },
-                          { id: 'personalized', label: `Personalized (${analytics.totalPersonalized})` },
                           { id: 'to_review', label: `To review (${totalWaiting})` },
                           { id: 'rejected', label: `Rejected (${analytics.totalRejected})` },
                           ...(split.unsyncedProspectCount > 0
@@ -755,8 +771,20 @@ function AnalyticsBody() {
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-semibold text-[#F1F2F4]">{item.name}</span>
                                 <Pill
-                                  bg={item.category === 'authors' ? '#12313A' : '#0F3523'}
-                                  fg={item.category === 'authors' ? '#9BE6EE' : '#8EE6B6'}
+                                  bg={
+                                    item.category === 'authors'
+                                      ? '#12313A'
+                                      : item.category === 'publishing_organisations'
+                                        ? '#211E3A'
+                                        : '#0F3523'
+                                  }
+                                  fg={
+                                    item.category === 'authors'
+                                      ? '#9BE6EE'
+                                      : item.category === 'publishing_organisations'
+                                        ? '#CFC8FF'
+                                        : '#8EE6B6'
+                                  }
                                 >
                                   {item.targetType}
                                 </Pill>
@@ -779,20 +807,27 @@ function AnalyticsBody() {
                             </div>
 
                             {canPersistSplit && (
-                              <button
-                                type="button"
-                                disabled={Boolean(overridingId) || syncing || reanalyzingAll}
-                                onClick={() => handleManualOverride(item)}
-                                className={`${btnSecondary} h-7 px-2.5 text-[11px]`}
-                                title={`Reassign ${item.name} to ${item.category === 'authors' ? 'Sponsors' : 'Authors'}`}
-                              >
-                                {isOverriding ? (
-                                  <Icon name="spinner" size={12} />
-                                ) : (
-                                  <Icon name="refresh" size={11} />
-                                )}
-                                Move to {item.category === 'authors' ? 'Sponsors' : 'Authors'}
-                              </button>
+                              <div className="flex items-center gap-1.5">
+                                {isOverriding && <Icon name="spinner" size={12} />}
+                                <select
+                                  aria-label={`Category for ${item.name}`}
+                                  value={item.category}
+                                  disabled={Boolean(overridingId) || syncing || reanalyzingAll}
+                                  onChange={(e) =>
+                                    void handleManualOverride(
+                                      item,
+                                      e.target.value as MayaCategoryKey,
+                                    )
+                                  }
+                                  className="h-7 rounded-lg border border-[#2A2F39] bg-[#161920] px-2 text-[11px] font-semibold text-[#F1F2F4] outline-none hover:border-[#3A3F4A] focus:border-[#5ED3DF] disabled:opacity-50"
+                                >
+                                  <option value="authors">Authors</option>
+                                  <option value="sponsors">Sponsors</option>
+                                  <option value="publishing_organisations">
+                                    Publishing Organisations
+                                  </option>
+                                </select>
+                              </div>
                             )}
                           </div>
                         );

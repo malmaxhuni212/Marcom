@@ -525,7 +525,7 @@ export type TabId =
 export function normalizeTabId(tabId?: string | null): LeadStatus | 'all' {
   if (!tabId || tabId === 'all') return 'all';
   if (tabId === 'needs_review' || tabId === 'review') return 'to_review';
-  if (tabId === 'shortlisted' || tabId === 'approved' || tabId === 'personalized' || tabId === 'personalised') return 'personalized';
+  if (tabId === 'shortlisted' || tabId === 'approved' || tabId === 'personalized' || tabId === 'personalised') return 'all';
   if (tabId === 'enrichment_requested' || tabId === 'more' || tabId === 'more_research') return 'all';
   if (
     tabId === 'to_review' ||
@@ -695,12 +695,16 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
   const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
   const [gapFilter, setGapFilter] = useState<
-    'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | null
-  >(() =>
-    initialTab === 'more_research' || initialTab === 'enrichment_requested'
-      ? 'needs_research'
-      : null,
-  );
+    'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | 'personalized' | null
+  >(() => {
+    if (initialTab === 'more_research' || initialTab === 'enrichment_requested') {
+      return 'needs_research';
+    }
+    if (initialTab === 'personalized' || initialTab === 'shortlisted') {
+      return 'personalized';
+    }
+    return null;
+  });
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOrder>('newest');
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
@@ -1602,7 +1606,9 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       const id = entry.record.record_id;
       const meta = rowMetaById.get(id);
       const leadStatus = resolveLeadStatus(entry, sentIds);
-      if (gapFilter) {
+      if (gapFilter === 'personalized') {
+        if (leadStatus !== 'personalized') return false;
+      } else if (gapFilter) {
         if (waterfallBucketOf(entry) !== gapFilter) return false;
       } else if (tab !== 'all' && leadStatus !== tab) {
         return false;
@@ -1806,7 +1812,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
         );
       } else {
         setCheckedIds({});
-        setTab('personalized');
+        setGapFilter('personalized');
         const firstReady = returnedItems.find((item) => item.copy) ?? returnedItems[0];
         if (openDrawerAfter && firstReady) {
           setSelectedId(firstReady.record_id);
@@ -1815,7 +1821,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
           }
         } else if (returnedItems.length > 0) {
           setActionNotice(
-            `Personalized ${plural(returnedItems.length, 'lead')} across all 5 channels and moved ${returnedItems.length === 1 ? 'it' : 'them'} to the Personalized tab.${syncedNote}`,
+            `Personalized ${plural(returnedItems.length, 'lead')} across all 5 channels and moved ${returnedItems.length === 1 ? 'it' : 'them'} to Personalized.${syncedNote}`,
           );
           if (firstReady) {
             setSelectedId(firstReady.record_id);
@@ -1832,18 +1838,17 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const tabDefs: Array<{ id: LeadStatus | 'all'; label: string; dot?: boolean; dotColor?: string }> = [
     { id: 'all', label: `All · ${counts.all}` },
     { id: 'to_review', label: `To review · ${counts.to_review}` },
-    { id: 'personalized', label: `Personalized · ${counts.personalized}`, dot: true, dotColor: '#8EE6B6' },
     { id: 'sent', label: `Sent · ${counts.sent}` },
     { id: 'engaged', label: `Engaged · ${counts.engaged}`, dot: true, dotColor: '#5ED3DF' },
     { id: 'qualified', label: `Qualified · ${counts.qualified}`, dot: true, dotColor: '#5BD69A' },
     { id: 'rejected', label: `Rejected · ${counts.rejected}` },
   ];
 
-  const isApprovedTab = !gapFilter && tab === 'personalized';
+  const isApprovedTab = gapFilter === 'personalized';
   const showDualBanners = !gapFilter && tab === 'all' && (counts.to_review > 0 || counts.personalized > 0);
   const showSenderDetailsButton = gapFilter
-    ? gapFilter === 'high_fit' || gapFilter === 'medium_fit'
-    : tab === 'personalized';
+    ? gapFilter === 'high_fit' || gapFilter === 'medium_fit' || gapFilter === 'personalized'
+    : false;
   const showResearchConfigButton = gapFilter
     ? gapFilter === 'low_fit' || gapFilter === 'needs_research'
     : tab === 'all' || tab === 'to_review';
@@ -1856,13 +1861,14 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     }
     const firstInAll = research.find((entry) => resolveLeadStatus(entry, sentIds) === 'to_review');
     if (firstInAll) {
+      setGapFilter(null);
       setTab('to_review');
       setSelectedId(firstInAll.record.record_id);
     }
   };
 
   const handleViewDraftsBanner = () => {
-    setTab('personalized');
+    setGapFilter('personalized');
     const firstWithDraft =
       visible.find((entry) => resolveLeadStatus(entry, sentIds) === 'personalized' && draftByRecordId.get(entry.record.record_id)?.copy) ??
       readyDraftEntries[0] ??
@@ -2053,13 +2059,13 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     const order: Array<LeadStatus | 'all'> = [
       'all',
       'to_review',
-      'personalized',
       'sent',
       'engaged',
       'qualified',
       'rejected',
     ];
     const idx = order.indexOf(tab);
+    setGapFilter(null);
     setTab(order[(idx + 1) % order.length]!);
   };
 
@@ -2192,7 +2198,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
             })}
           </div>
 
-          {/* Waterfall Triage Filter Pills (only unworked leads: not personalized/sent/rejected/qualified/engaged) */}
+          {/* Waterfall Triage Filter Pills */}
           {research.length > 0 && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A909C]">
@@ -2204,6 +2210,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   { id: 'medium_fit', label: 'Medium fit', count: gapCounts.mediumFit },
                   { id: 'low_fit', label: 'Low fit', count: gapCounts.lowFit },
                   { id: 'needs_research', label: 'Needs deeper research', count: gapCounts.needsResearch },
+                  { id: 'personalized', label: 'Personalized', count: counts.personalized },
                 ] as const
               ).map((pill) => {
                 const active = gapFilter === pill.id;
@@ -2462,11 +2469,11 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   {plural(selectedVisibleIds.length, 'lead')} selected
                 </span>
                 <span className="text-xs text-[#9BC4CA]">
-                  {tab === 'personalized'
+                  {isApprovedTab
                     ? `Mark selected leads as sent once you've sent their outreach to move ${selectedVisibleIds.length === 1 ? 'it' : 'them'} into the Sent tab.`
-                    : tab === 'sent'
-                      ? `Move selected leads back to the Personalized tab if outreach has not been sent yet.`
-                      : `Personalize writes 5-channel outreach drafts and moves ${selectedVisibleIds.length === 1 ? 'it' : 'them'} to Personalized, or mark already-personalized leads as Sent.`}
+                    : !gapFilter && tab === 'sent'
+                      ? `Move selected leads back to Personalized if outreach has not been sent yet.`
+                      : `Personalize writes outreach drafts and moves ${selectedVisibleIds.length === 1 ? 'it' : 'them'} to Personalized, or mark already-personalized leads as Sent.`}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2477,7 +2484,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                 >
                   Clear
                 </button>
-                {tab === 'sent' ? (
+                {!gapFilter && tab === 'sent' ? (
                   <button
                     type="button"
                     onClick={() => markLeadsSent(selectedVisibleIds, false)}
@@ -2486,7 +2493,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                     <Icon name="arrowLeft" size={14} />
                     Move {selectedVisibleIds.length} back to Personalized
                   </button>
-                ) : tab === 'personalized' ? (
+                ) : isApprovedTab ? (
                   <button
                     type="button"
                     onClick={() => markLeadsSent(selectedVisibleIds, true)}
@@ -2893,7 +2900,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                             className="w-[1%] whitespace-nowrap border-b border-[#22262E] py-3 pl-7 pr-4 text-right"
                           >
                             <div className="inline-flex items-center justify-end gap-2">
-                              {status === 'shortlisted' || isSent || (!gapFilter && (tab === 'personalized' || tab === 'sent')) ? (
+                              {status === 'shortlisted' || isSent || gapFilter === 'personalized' || (!gapFilter && tab === 'sent') ? (
                                 <>
                                   <button
                                     type="button"

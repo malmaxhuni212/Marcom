@@ -16,20 +16,47 @@ import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import type { StructuredBrief, Target } from '@/marcom/schemas/structured-brief';
 import { resolveLeadStatus, type LeadStatus } from './status';
 
-export type MayaCategoryKey = 'authors' | 'sponsors';
+export type MayaCategoryKey = 'authors' | 'sponsors' | 'publishing_organisations';
 
 export const AUTHORS_TARGET_ID = 'target-authors';
 export const SPONSORS_TARGET_ID = 'target-sponsors';
+export const PUBLISHING_ORGS_TARGET_ID = 'target-publishing-organisations';
 export const AUTHORS_TARGET_LABEL = 'Authors';
 export const SPONSORS_TARGET_LABEL = 'Sponsors';
+export const PUBLISHING_ORGS_TARGET_LABEL = 'Publishing Organisations';
+
+export function targetMetaForCategory(category: MayaCategoryKey): {
+  targetId:
+    | typeof AUTHORS_TARGET_ID
+    | typeof SPONSORS_TARGET_ID
+    | typeof PUBLISHING_ORGS_TARGET_ID;
+  targetType:
+    | typeof AUTHORS_TARGET_LABEL
+    | typeof SPONSORS_TARGET_LABEL
+    | typeof PUBLISHING_ORGS_TARGET_LABEL;
+} {
+  if (category === 'authors') {
+    return { targetId: AUTHORS_TARGET_ID, targetType: AUTHORS_TARGET_LABEL };
+  }
+  if (category === 'publishing_organisations') {
+    return { targetId: PUBLISHING_ORGS_TARGET_ID, targetType: PUBLISHING_ORGS_TARGET_LABEL };
+  }
+  return { targetId: SPONSORS_TARGET_ID, targetType: SPONSORS_TARGET_LABEL };
+}
 
 export interface ProspectCategoryClassification {
   recordId: string;
   name: string;
   entityKind: 'person' | 'organisation' | 'unknown';
   category: MayaCategoryKey;
-  targetId: typeof AUTHORS_TARGET_ID | typeof SPONSORS_TARGET_ID;
-  targetType: typeof AUTHORS_TARGET_LABEL | typeof SPONSORS_TARGET_LABEL;
+  targetId:
+    | typeof AUTHORS_TARGET_ID
+    | typeof SPONSORS_TARGET_ID
+    | typeof PUBLISHING_ORGS_TARGET_ID;
+  targetType:
+    | typeof AUTHORS_TARGET_LABEL
+    | typeof SPONSORS_TARGET_LABEL
+    | typeof PUBLISHING_ORGS_TARGET_LABEL;
   confidence: 'high' | 'medium' | 'low';
   reason: string;
   signals: string[];
@@ -81,6 +108,7 @@ export interface CampaignAnalyticsSummary {
     unsyncedProspectCount: number;
     authors: CategoryMetrics;
     sponsors: CategoryMetrics;
+    publishingOrganisations: CategoryMetrics;
     classifications: ProspectCategoryClassification[];
   };
 }
@@ -107,6 +135,21 @@ const AUTHOR_TEXT_PATTERN =
 
 const SPONSOR_TEXT_PATTERN =
   /\b(sponsor(?:s|ship|ing)?|corporate social responsibility|\bcsr\b|grant[- ]?making|philanthropic|charitable trust|arts funding|brand prestige|brand partnership|publishing platform|author services|self[- ]publishing services|book distribution|printing services|literary non[- ]?profit|membership organi[sz]ation|trade association|collective management|bookshop chain|corporate brand|consumer brand|foundation supporting|supports? (?:the arts|literature|emerging writers) through grants)\b/i;
+
+const PUBLISHING_TARGET_PATTERN =
+  /\b(publishing|publishers?|press|presses|author services|book[- ]?industry|imprints?|literary agenc)\b/i;
+
+const PUBLISHING_ORG_NAME_PATTERN =
+  /\b(publishing|publishers?|publish\b|press\b|presses\b|books?\b|imprint|author services|authoright|bowker|netgalley|inpress|ibpa|publishers'?\s*licensing|\bpls\b|hachette|harpercollins|penguin|macmillan|simon\s*&\s*schuster|bloomsbury|faber|canongate|lulu|blurb|draft2digital|ingramspark|reedsy|troubador|egmont|usborne|hay house|allison\s*&\s*busby|nunabooks|wtaw|whitefox|flame tree|conrad press|collective ink|literary agency)\b/i;
+
+const PUBLISHING_ORG_TEXT_PATTERN =
+  /\b(book publisher|independent publisher|hybrid publisher|publishing company|publishing house|publishing group|book and periodical publishing|self[- ]?publishing|author services|publishing services|publishing platform|book distribution|printing services|literary press|poetry press|indie press|micro[- ]?press|publishing trade association|independent book publishers|publishers'? licensing|unsolicited manuscripts?|imprint of)\b/i;
+
+const SPONSOR_BRAND_TEXT_PATTERN =
+  /\b(corporate social responsibility|\bcsr\b|grant[- ]?making|philanthropic|charitable trust|arts funding|brand prestige|consumer brand|corporate brand|foundation supporting|supports? (?:the arts|literature|emerging writers) through grants|charitable foundation|endowment)\b/i;
+
+const SPONSOR_BRAND_NAME_PATTERN =
+  /\b(foundation|trust|charity|endowment|council|bank|retail|holdings|group plc|corporation)\b/i;
 
 function normalizeText(value: string | null | undefined): string {
   return (value ?? '').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
@@ -159,9 +202,13 @@ export function areTargetsSeparatedIntoAuthorsAndSponsors(
   brief?: StructuredBrief | null,
 ): boolean {
   const targets = brief?.targets ?? [];
-  if (targets.length !== 2) return false;
+  if (targets.length !== 3) return false;
   const labels = new Set(targets.map((t) => t.target_type.trim().toLowerCase()));
-  return labels.has('authors') && labels.has('sponsors');
+  return (
+    labels.has('authors') &&
+    labels.has('sponsors') &&
+    labels.has('publishing organisations')
+  );
 }
 
 /**
@@ -187,15 +234,22 @@ export function classifyAuthorOrSponsor(
     currentTargetId === AUTHORS_TARGET_ID && currentTargetType.toLowerCase() === 'authors';
   const isExactSponsorsTag =
     currentTargetId === SPONSORS_TARGET_ID && currentTargetType.toLowerCase() === 'sponsors';
+  const isExactPublishingTag =
+    currentTargetId === PUBLISHING_ORGS_TARGET_ID &&
+    currentTargetType.toLowerCase() === PUBLISHING_ORGS_TARGET_LABEL.toLowerCase();
 
-  // Only trust persisted Authors / Sponsors assignments AFTER the campaign brief targets
-  // have actually been separated into Authors & Sponsors (so manual overrides stay sticky
-  // while messy/unseparated projects are always analyzed fresh by person vs. organisation).
-  if (options?.respectExistingSeparatedTag && (isExactAuthorsTag || isExactSponsorsTag)) {
-    const isAuthor = isExactAuthorsTag;
-    const category: MayaCategoryKey = isAuthor ? 'authors' : 'sponsors';
-    const targetId = isAuthor ? AUTHORS_TARGET_ID : SPONSORS_TARGET_ID;
-    const targetType = isAuthor ? AUTHORS_TARGET_LABEL : SPONSORS_TARGET_LABEL;
+  // Only trust persisted Authors / Sponsors / Publishing Organisations assignments AFTER
+  // the campaign brief targets have actually been separated into all 3 categories.
+  if (
+    options?.respectExistingSeparatedTag &&
+    (isExactAuthorsTag || isExactSponsorsTag || isExactPublishingTag)
+  ) {
+    const category: MayaCategoryKey = isExactAuthorsTag
+      ? 'authors'
+      : isExactPublishingTag
+        ? 'publishing_organisations'
+        : 'sponsors';
+    const { targetId, targetType } = targetMetaForCategory(category);
     return {
       recordId: r.record_id,
       name,
@@ -305,12 +359,49 @@ export function classifyAuthorOrSponsor(
     authorSignals.push('Individual name format');
   }
 
-  // Final verdict & confidence
+  // Final verdict & confidence:
+  // 1) Decide Authors vs. Non-Author (Sponsor or Publishing Organisation)
   const isAuthor = authorScore > sponsorScore;
-  const category: MayaCategoryKey = isAuthor ? 'authors' : 'sponsors';
-  const targetId = isAuthor ? AUTHORS_TARGET_ID : SPONSORS_TARGET_ID;
-  const targetType = isAuthor ? AUTHORS_TARGET_LABEL : SPONSORS_TARGET_LABEL;
-  const margin = Math.abs(authorScore - sponsorScore);
+  let category: MayaCategoryKey;
+  let margin: number;
+  const publishingSignals: string[] = [];
+
+  if (isAuthor) {
+    category = 'authors';
+    margin = Math.abs(authorScore - sponsorScore);
+  } else {
+    // 2) For organisations / corporate partners, distinguish Publishing Organisations vs. Sponsors
+    let pubScore = 0;
+    let brandSponsorScore = 0;
+
+    if (PUBLISHING_ORG_NAME_PATTERN.test(name)) {
+      pubScore += 5.0;
+      publishingSignals.push('Book publisher, press, or publishing-industry organisation');
+    }
+    if (PUBLISHING_ORG_TEXT_PATTERN.test(bodyText)) {
+      pubScore += 4.0;
+      publishingSignals.push('Profile describes book publishing, author services, or publishing trade body');
+    }
+    if (SPONSOR_BRAND_NAME_PATTERN.test(name) && !PUBLISHING_ORG_NAME_PATTERN.test(name)) {
+      brandSponsorScore += 4.5;
+    }
+    if (SPONSOR_BRAND_TEXT_PATTERN.test(bodyText)) {
+      brandSponsorScore += 4.5;
+    }
+    if (hasSponsorRole && !PUBLISHING_ORG_NAME_PATTERN.test(`${name} ${org}`)) {
+      brandSponsorScore += 3.5;
+    }
+
+    if (pubScore > brandSponsorScore) {
+      category = 'publishing_organisations';
+      margin = Math.min(Math.abs(sponsorScore - authorScore), Math.abs(pubScore - brandSponsorScore));
+    } else {
+      category = 'sponsors';
+      margin = Math.abs(sponsorScore - authorScore);
+    }
+  }
+
+  const { targetId, targetType } = targetMetaForCategory(category);
 
   let confidence: 'high' | 'medium' | 'low';
   if (margin >= 4.0) {
@@ -321,13 +412,20 @@ export function classifyAuthorOrSponsor(
     confidence = 'low';
   }
 
-  const winningSignals = isAuthor ? authorSignals : sponsorSignals;
+  const winningSignals =
+    category === 'authors'
+      ? authorSignals
+      : category === 'publishing_organisations'
+        ? [...publishingSignals, ...sponsorSignals]
+        : sponsorSignals;
   const reason =
     winningSignals.length > 0
       ? winningSignals.slice(0, 2).join('; ')
-      : isAuthor
+      : category === 'authors'
         ? 'Individual profile aligned with potential author entrants'
-        : 'Organisation or partnership profile aligned with sponsors';
+        : category === 'publishing_organisations'
+          ? 'Book publisher, press, or publishing-industry organisation'
+          : 'Corporate brand, foundation, or sponsorship partner';
 
   const needsUpdate =
     currentTargetId !== targetId || currentTargetType.toLowerCase() !== targetType.toLowerCase();
@@ -393,10 +491,11 @@ export async function classifyProspectsWithAiRefinement(input: {
     try {
       const raw = await input.llmProvider.complete({
         system: [
-          'You classify prospects for the Maya Poetry Book Awards into strictly one of two categories:',
+          'You classify prospects for the Maya Poetry Book Awards into strictly one of three categories:',
           '- "authors": Individual people (entity_kind: "person") who are poets, writers, novelists, indie/self-published authors, debut authors, literary creatives, or individual entrants. Most individual people in this dataset are "authors" UNLESS their role is explicitly corporate sponsorship, CSR, grants, foundation, or brand partnerships.',
-          '- "sponsors": Organisations (entity_kind: "organisation") — corporate brands, philanthropic trusts/foundations, publishing services/tech companies, presses/publishers, literary charities, bookshops, media outlets, universities — OR explicit corporate sponsorship/CSR/grants executives.',
-          'Return JSON ONLY: {"items":[{"index":0,"category":"authors"|"sponsors","reason":"short 1-sentence reason"}]}',
+          '- "publishing_organisations": Book publishers, independent/hybrid presses, publishing groups, publishing technology & author services platforms (e.g. Bowker, NetGalley, IngramSpark, Lulu, Blurb, Authoright), book distributors, literary agencies, and publishing trade associations (e.g. IBPA, PLS).',
+          '- "sponsors": Non-publishing corporate/consumer brands with arts/culture CSR, philanthropic trusts & foundations, charitable grant-makers, arts councils, cultural sponsors, or corporate CSR/sponsorship executives.',
+          'Return JSON ONLY: {"items":[{"index":0,"category":"authors"|"sponsors"|"publishing_organisations","reason":"short 1-sentence reason"}]}',
         ].join('\n'),
         user: `Classify these ${compactPayload.length} prospects:\n${JSON.stringify(compactPayload)}`,
         maxTokens: 1600,
@@ -411,13 +510,15 @@ export async function classifyProspectsWithAiRefinement(input: {
           const cat =
             typeof out?.category === 'string' ? out.category.trim().toLowerCase() : '';
           if (idx < 0 || idx >= slice.length) continue;
-          if (cat !== 'authors' && cat !== 'sponsors') continue;
+          if (cat !== 'authors' && cat !== 'sponsors' && cat !== 'publishing_organisations') continue;
           const reason =
             typeof out.reason === 'string' && out.reason.trim()
               ? out.reason.trim().slice(0, 200)
               : cat === 'authors'
                 ? 'Verified as an individual author/poet'
-                : 'Verified as a potential sponsor or partner organisation';
+                : cat === 'publishing_organisations'
+                  ? 'Verified as a book publisher or publishing-industry organisation'
+                  : 'Verified as a corporate or philanthropic sponsor';
           refinedById.set(slice[idx]!.recordId, {
             category: cat,
             reason,
@@ -432,9 +533,7 @@ export async function classifyProspectsWithAiRefinement(input: {
   return base.map((item) => {
     const refined = refinedById.get(item.recordId);
     if (!refined) return item;
-    const isAuthor = refined.category === 'authors';
-    const targetId = isAuthor ? AUTHORS_TARGET_ID : SPONSORS_TARGET_ID;
-    const targetType = isAuthor ? AUTHORS_TARGET_LABEL : SPONSORS_TARGET_LABEL;
+    const { targetId, targetType } = targetMetaForCategory(refined.category);
     return {
       ...item,
       category: refined.category,
@@ -461,9 +560,20 @@ export function buildAuthorsAndSponsorsBrief(brief: StructuredBrief): Structured
     (t) =>
       t.id === AUTHORS_TARGET_ID ||
       t.target_type.trim().toLowerCase() === 'authors' ||
-      (AUTHOR_TARGET_PATTERN.test(t.target_type) && !SPONSOR_TARGET_PATTERN.test(t.target_type)),
+      (AUTHOR_TARGET_PATTERN.test(t.target_type) &&
+        !SPONSOR_TARGET_PATTERN.test(t.target_type) &&
+        !PUBLISHING_TARGET_PATTERN.test(t.target_type)),
   );
-  const sponsorTargets = existingTargets.filter((t) => !authorTargets.includes(t));
+  const publishingTargets = existingTargets.filter(
+    (t) =>
+      !authorTargets.includes(t) &&
+      (t.id === PUBLISHING_ORGS_TARGET_ID ||
+        t.target_type.trim().toLowerCase() === PUBLISHING_ORGS_TARGET_LABEL.toLowerCase() ||
+        PUBLISHING_TARGET_PATTERN.test(t.target_type)),
+  );
+  const sponsorTargets = existingTargets.filter(
+    (t) => !authorTargets.includes(t) && !publishingTargets.includes(t),
+  );
 
   const mergeGeographies = (list: Target[]): string[] => {
     const set = new Set<string>();
@@ -492,6 +602,7 @@ export function buildAuthorsAndSponsorsBrief(brief: StructuredBrief): Structured
   const allGeos = mergeGeographies(existingTargets);
   const authorGeos = mergeGeographies(authorTargets);
   const sponsorGeos = mergeGeographies(sponsorTargets);
+  const publishingGeos = mergeGeographies(publishingTargets);
 
   const authorsTarget: Target = {
     id: AUTHORS_TARGET_ID,
@@ -515,7 +626,7 @@ export function buildAuthorsAndSponsorsBrief(brief: StructuredBrief): Structured
     description:
       sponsorTargets.length === 1 && sponsorTargets[0]?.description
         ? sponsorTargets[0].description
-        : 'Corporate brands with arts/culture CSR, philanthropic trusts & foundations, publishing technology/author services, literary organisations, and strategic sponsors or partners.',
+        : 'Corporate brands with arts/culture CSR, philanthropic trusts & foundations, charitable grant-makers, and strategic sponsors.',
     geography_mode: (sponsorGeos.length > 0 ? sponsorGeos : allGeos).length > 0 ? 'specified' : 'unrestricted',
     geography: sponsorGeos.length > 0 ? sponsorGeos : allGeos,
     qualification_criteria: mergeCriteria(sponsorTargets.map((t) => t.qualification_criteria ?? [])),
@@ -523,15 +634,30 @@ export function buildAuthorsAndSponsorsBrief(brief: StructuredBrief): Structured
     priority: 'primary',
   };
 
+  const publishingTarget: Target = {
+    id: PUBLISHING_ORGS_TARGET_ID,
+    target_type: PUBLISHING_ORGS_TARGET_LABEL,
+    entity_kind: 'organisation',
+    description:
+      publishingTargets.length === 1 && publishingTargets[0]?.description
+        ? publishingTargets[0].description
+        : 'Book publishers, independent & hybrid presses, publishing technology & author services platforms, distributors, and publishing trade associations.',
+    geography_mode: (publishingGeos.length > 0 ? publishingGeos : allGeos).length > 0 ? 'specified' : 'unrestricted',
+    geography: publishingGeos.length > 0 ? publishingGeos : allGeos,
+    qualification_criteria: mergeCriteria(publishingTargets.map((t) => t.qualification_criteria ?? [])),
+    exclusion_criteria: mergeCriteria(publishingTargets.map((t) => t.exclusion_criteria ?? [])),
+    priority: 'primary',
+  };
+
   return {
     ...brief,
-    targets: [authorsTarget, sponsorsTarget],
+    targets: [authorsTarget, sponsorsTarget, publishingTarget],
   };
 }
 
 /**
  * Preserves any saved custom Category Outreach Templates when consolidating categories
- * into `Authors` and `Sponsors` so the team's edited templates are never orphaned.
+ * into `Authors`, `Sponsors`, and `Publishing Organisations`.
  */
 export function remapCategoryTemplatesForAuthorsSponsors(
   settings: PersonalizationSettings,
@@ -540,13 +666,15 @@ export function remapCategoryTemplatesForAuthorsSponsors(
   const next = { ...existing };
   const authorKey = normalizeCategoryKey(AUTHORS_TARGET_LABEL);
   const sponsorKey = normalizeCategoryKey(SPONSORS_TARGET_LABEL);
+  const publishingKey = normalizeCategoryKey(PUBLISHING_ORGS_TARGET_LABEL);
 
   if (!next[authorKey]) {
     const match = Object.values(existing).find(
       (tpl) =>
         tpl &&
         AUTHOR_TARGET_PATTERN.test(tpl.target_type) &&
-        !SPONSOR_TARGET_PATTERN.test(tpl.target_type),
+        !SPONSOR_TARGET_PATTERN.test(tpl.target_type) &&
+        !PUBLISHING_TARGET_PATTERN.test(tpl.target_type),
     );
     if (match) {
       next[authorKey] = {
@@ -558,10 +686,27 @@ export function remapCategoryTemplatesForAuthorsSponsors(
     }
   }
 
+  if (!next[publishingKey]) {
+    const match = Object.values(existing).find(
+      (tpl) => tpl && PUBLISHING_TARGET_PATTERN.test(tpl.target_type),
+    );
+    if (match) {
+      next[publishingKey] = {
+        ...match,
+        target_id: PUBLISHING_ORGS_TARGET_ID,
+        target_type: PUBLISHING_ORGS_TARGET_LABEL,
+        updated_at: new Date().toISOString(),
+      };
+    }
+  }
+
   if (!next[sponsorKey]) {
     const match = Object.values(existing).find(
-      (tpl) => tpl && SPONSOR_TARGET_PATTERN.test(tpl.target_type),
-    );
+      (tpl) =>
+        tpl &&
+        SPONSOR_TARGET_PATTERN.test(tpl.target_type) &&
+        !PUBLISHING_TARGET_PATTERN.test(tpl.target_type),
+    ) ?? Object.values(existing).find((tpl) => tpl && SPONSOR_TARGET_PATTERN.test(tpl.target_type));
     if (match) {
       next[sponsorKey] = {
         ...match,
@@ -714,6 +859,11 @@ export function computeCampaignAnalytics(input: {
   const sponsorIds = new Set(
     classifications.filter((c) => c.category === 'sponsors').map((c) => c.recordId),
   );
+  const publishingIds = new Set(
+    classifications
+      .filter((c) => c.category === 'publishing_organisations')
+      .map((c) => c.recordId),
+  );
 
   const authorsMetrics = buildMetricsForEntries({
     id: AUTHORS_TARGET_ID,
@@ -726,9 +876,17 @@ export function computeCampaignAnalytics(input: {
   const sponsorsMetrics = buildMetricsForEntries({
     id: SPONSORS_TARGET_ID,
     label: SPONSORS_TARGET_LABEL,
-    description: 'Organisations, corporate brands, foundations, trusts, presses & partners',
+    description: 'Corporate brands with arts CSR, philanthropic trusts, foundations & sponsors',
     entityKind: 'organisation',
     entries: research.filter((e) => sponsorIds.has(e.record.record_id)),
+  });
+
+  const publishingMetrics = buildMetricsForEntries({
+    id: PUBLISHING_ORGS_TARGET_ID,
+    label: PUBLISHING_ORGS_TARGET_LABEL,
+    description: 'Book publishers, indie/hybrid presses, author services & publishing associations',
+    entityKind: 'organisation',
+    entries: research.filter((e) => publishingIds.has(e.record.record_id)),
   });
 
   const unsyncedProspectCount = classifications.filter((c) => c.needsUpdate).length;
@@ -756,6 +914,7 @@ export function computeCampaignAnalytics(input: {
       unsyncedProspectCount,
       authors: authorsMetrics,
       sponsors: sponsorsMetrics,
+      publishingOrganisations: publishingMetrics,
       classifications,
     },
   };

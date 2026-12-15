@@ -745,6 +745,13 @@ export async function saveResearch(
     const researchedAt = new Date(entry.record.researched_at);
     const reviewedAt = entry.review?.reviewed_at ? new Date(entry.review.reviewed_at) : researchedAt;
     const status = researchStatusForReview(entry.review?.status);
+    const resolvedLeadStatus = resolveLeadStatus(entry);
+    const resolvedEngagementStatus =
+      resolvedLeadStatus === 'sent'
+        ? 'sent'
+        : resolvedLeadStatus === 'engaged' || resolvedLeadStatus === 'qualified'
+          ? 'responded'
+          : 'not_started';
     const [campaignProspect] = await transaction
       .insert(campaignProspects)
       .values({
@@ -755,8 +762,8 @@ export async function saveResearch(
         configVersionId: campaign.activeConfigVersionId!,
         sourceMethod: options?.sourceMethod ?? 'provider',
         researchStatus: status,
-        engagementStatus: 'not_started',
-        leadStatus: resolveLeadStatus(entry),
+        engagementStatus: resolvedEngagementStatus,
+        leadStatus: resolvedLeadStatus,
         fitSummary: entry.record.reason_for_relevance ?? entry.record.summary,
         customFields: {
           schemaVersion: 1,
@@ -780,7 +787,9 @@ export async function saveResearch(
         set: {
           configVersionId: campaign.activeConfigVersionId!,
           researchStatus: status,
-          ...(entry.lead_status ? { leadStatus: entry.lead_status } : {}),
+          ...(entry.lead_status
+            ? { leadStatus: resolvedLeadStatus, engagementStatus: resolvedEngagementStatus }
+            : {}),
           fitSummary: entry.record.reason_for_relevance ?? entry.record.summary,
           customFields: {
             schemaVersion: 1,

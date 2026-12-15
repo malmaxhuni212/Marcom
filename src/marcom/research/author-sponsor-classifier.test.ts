@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LLMProvider } from '@/marcom/llm/provider';
-import { PersonalizationSettingsSchema } from '@/marcom/schemas/personalization';
+import {
+  normalizeCategoryKey,
+  PersonalizationSettingsSchema,
+} from '@/marcom/schemas/personalization';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import { StructuredBriefSchema, type StructuredBrief } from '@/marcom/schemas/structured-brief';
 import type { LeadStatus } from './status';
@@ -13,6 +16,8 @@ import {
   classifyAuthorOrSponsor,
   classifyProspectsWithAiRefinement,
   computeCampaignAnalytics,
+  PUBLISHING_ORGS_TARGET_ID,
+  PUBLISHING_ORGS_TARGET_LABEL,
   remapCategoryTemplatesForAuthorsSponsors,
   SPONSORS_TARGET_ID,
   SPONSORS_TARGET_LABEL,
@@ -226,8 +231,8 @@ test('classifies indie poets/authors vs corporate/foundation/publishing sponsors
   assert.equal(authorRes.needsUpdate, true);
 
   const pubTechRes = classifyAuthorOrSponsor(pubTechMentioningAuthors);
-  assert.equal(pubTechRes.category, 'sponsors');
-  assert.equal(pubTechRes.targetId, SPONSORS_TARGET_ID);
+  assert.equal(pubTechRes.category, 'publishing_organisations');
+  assert.equal(pubTechRes.targetId, PUBLISHING_ORGS_TARGET_ID);
   assert.equal(pubTechRes.entityKind, 'organisation');
   assert.equal(pubTechRes.confidence, 'high');
 
@@ -355,14 +360,16 @@ test('buildAuthorsAndSponsorsBrief consolidates targets and preserves criteria &
 
   const separated = StructuredBriefSchema.parse(buildAuthorsAndSponsorsBrief(legacyBrief));
   assert.equal(areTargetsSeparatedIntoAuthorsAndSponsors(separated), true);
-  assert.equal(separated.targets.length, 2);
+  assert.equal(separated.targets.length, 3);
   assert.equal(separated.targets[0]?.id, AUTHORS_TARGET_ID);
   assert.equal(separated.targets[0]?.target_type, AUTHORS_TARGET_LABEL);
   assert.deepEqual(separated.targets[0]?.geography, ['United Kingdom', 'Ireland']);
   assert.equal(separated.targets[1]?.id, SPONSORS_TARGET_ID);
   assert.equal(separated.targets[1]?.target_type, SPONSORS_TARGET_LABEL);
-  assert.deepEqual(separated.targets[1]?.geography, ['United Kingdom', 'United States']);
-  assert.equal(separated.targets[1]?.qualification_criteria.length, 2);
+  assert.deepEqual(separated.targets[1]?.geography, ['United States']);
+  assert.equal(separated.targets[2]?.id, PUBLISHING_ORGS_TARGET_ID);
+  assert.equal(separated.targets[2]?.target_type, PUBLISHING_ORGS_TARGET_LABEL);
+  assert.deepEqual(separated.targets[2]?.geography, ['United Kingdom']);
 
   const settings = PersonalizationSettingsSchema.parse({
     category_templates: {
@@ -377,8 +384,9 @@ test('buildAuthorsAndSponsorsBrief consolidates targets and preserves criteria &
     },
   });
   const remapped = remapCategoryTemplatesForAuthorsSponsors(settings) ?? {};
-  assert.equal(remapped.sponsors?.subject_line, 'Partnership & Sponsorship: Maya 2027');
-  assert.equal(remapped.sponsors?.target_id, SPONSORS_TARGET_ID);
+  const pubKey = normalizeCategoryKey(PUBLISHING_ORGS_TARGET_LABEL);
+  assert.equal(remapped[pubKey]?.subject_line, 'Partnership & Sponsorship: Maya 2027');
+  assert.equal(remapped[pubKey]?.target_id, PUBLISHING_ORGS_TARGET_ID);
 });
 
 test('computeCampaignAnalytics tracks Found and Emails Sent per category accurately', () => {
@@ -399,6 +407,17 @@ test('computeCampaignAnalytics tracks Found and Emails Sent per category accurat
       target_type: SPONSORS_TARGET_LABEL,
       entity_kind: 'organisation',
       description: 'Brands and trusts',
+      geography_mode: 'unrestricted',
+      geography: [],
+      qualification_criteria: [],
+      exclusion_criteria: [],
+      priority: 'primary',
+    },
+    {
+      id: PUBLISHING_ORGS_TARGET_ID,
+      target_type: PUBLISHING_ORGS_TARGET_LABEL,
+      entity_kind: 'organisation',
+      description: 'Book publishers and presses',
       geography_mode: 'unrestricted',
       geography: [],
       qualification_criteria: [],
@@ -450,12 +469,12 @@ test('computeCampaignAnalytics tracks Found and Emails Sent per category accurat
       relationshipStatus: 'qualified',
     }),
     makeProspect({
-      recordId: 's2',
-      name: 'BookTech Services Ltd',
+      recordId: 'p1',
+      name: 'Penguin Publishing Group',
       entityKind: 'organisation',
-      targetId: SPONSORS_TARGET_ID,
-      targetType: SPONSORS_TARGET_LABEL,
-      email: 'partners@booktech.example',
+      targetId: PUBLISHING_ORGS_TARGET_ID,
+      targetType: PUBLISHING_ORGS_TARGET_LABEL,
+      email: 'partners@penguin.example',
       leadStatus: 'to_review',
     }),
   ];
@@ -482,13 +501,14 @@ test('computeCampaignAnalytics tracks Found and Emails Sent per category accurat
   assert.equal(summary.authorsVsSponsors.authors.found, 3);
   assert.equal(summary.authorsVsSponsors.authors.emailsSent, 2);
   assert.equal(summary.authorsVsSponsors.authors.personalized, 1);
-  assert.equal(summary.authorsVsSponsors.sponsors.found, 2);
+  assert.equal(summary.authorsVsSponsors.sponsors.found, 1);
   assert.equal(summary.authorsVsSponsors.sponsors.emailsSent, 1);
   assert.equal(summary.authorsVsSponsors.sponsors.qualified, 1);
-  assert.equal(summary.authorsVsSponsors.sponsors.toReview, 1);
+  assert.equal(summary.authorsVsSponsors.publishingOrganisations.found, 1);
+  assert.equal(summary.authorsVsSponsors.publishingOrganisations.toReview, 1);
 });
 
-test('unseparated messy campaign re-classifies person prospects as Authors even if tagged target-sponsors', () => {
+test('unseparated messy campaign re-classifies person prospects as Authors and publishers as Publishing Organisations', () => {
   const messyBrief = makeMayaBrief([
     {
       id: AUTHORS_TARGET_ID,
@@ -541,9 +561,9 @@ test('unseparated messy campaign re-classifies person prospects as Authors even 
 
   assert.equal(summary.authorsVsSponsors.targetsSeparated, false);
   assert.equal(summary.authorsVsSponsors.needsDatabaseSync, true);
-  assert.equal(summary.authorsVsSponsors.unsyncedProspectCount, 1);
+  assert.equal(summary.authorsVsSponsors.unsyncedProspectCount, 2);
   assert.equal(summary.authorsVsSponsors.authors.found, 1);
   assert.equal(summary.authorsVsSponsors.authors.emailsSent, 1);
-  assert.equal(summary.authorsVsSponsors.sponsors.found, 1);
-  assert.equal(summary.authorsVsSponsors.sponsors.rejected, 1);
+  assert.equal(summary.authorsVsSponsors.publishingOrganisations.found, 1);
+  assert.equal(summary.authorsVsSponsors.publishingOrganisations.rejected, 1);
 });

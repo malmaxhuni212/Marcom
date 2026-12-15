@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useRef, useState } from 'react';
+import { authenticatedFetch } from '@/auth/client';
 import {
   autoMapImportColumns,
   IMPORT_FIELD_KEYS,
@@ -10,6 +11,8 @@ import {
   type ImportColumnMapping,
   type ImportFieldKey,
 } from '@/marcom/research/csv-import';
+import { LEAD_STATUS_CONFIG, resolveLeadStatus } from '@/marcom/research/status';
+import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import { useWorkspace } from './WorkspaceContext';
 import { CloseButton, Dialog, Icon, btnPrimary, btnSecondary, serif } from './ui';
 
@@ -52,14 +55,16 @@ export default function ImportLeadsDialog() {
     importDialog,
     closeImportLeads,
     startLeadImport,
+    reload,
     researchRun,
     isGuest,
     canUsePaidModels,
   } = useWorkspace();
 
   const targets = bundle?.project.structured_brief?.targets ?? [];
-  const [inputMode, setInputMode] = useState<'csv' | 'paste'>('csv');
+  const [inputMode, setInputMode] = useState<'csv' | 'paste' | 'json'>('csv');
   const [rawText, setRawText] = useState('');
+  const [jsonEntries, setJsonEntries] = useState<ResearchEntry[]>([]);
   const [fileName, setFileName] = useState<string | null>(null);
   const [targetId, setTargetId] = useState(importDialog.targetId ?? targets[0]?.id ?? '');
   const [mappingOverride, setMappingOverride] = useState<ImportColumnMapping | null>(null);
@@ -72,15 +77,55 @@ export default function ImportLeadsDialog() {
   const [submitting, setSubmitting] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonInputRef = useRef<HTMLInputElement | null>(null);
 
-  const table = useMemo(() => parseLeadImportText(rawText), [rawText]);
+  const table = useMemo(
+    () => (inputMode === 'json' ? parseLeadImportText('') : parseLeadImportText(rawText)),
+    [inputMode, rawText],
+  );
   const autoMapping = useMemo(() => autoMapImportColumns(table), [table]);
   const effectiveMapping = mappingOverride ?? autoMapping;
 
   const parsedLeads = useMemo(
-    () => normalizeImportedLeadRows(table, effectiveMapping, MAX_IMPORT_LEADS),
-    [table, effectiveMapping],
+    () => (inputMode === 'json' ? [] : normalizeImportedLeadRows(table, effectiveMapping, MAX_IMPORT_LEADS)),
+    [inputMode, table, effectiveMapping],
   );
+
+  const jsonStats = useMemo(() => {
+    const existing = bundle?.research ?? [];
+    const existingNames = new Set<string>();
+    const existingEmails = new Set<string>();
+    for (const entry of existing) {
+      if (entry.record.identity.name) existingNames.add(normalizeKey(entry.record.identity.name));
+      if (entry.seed.name) existingNames.add(normalizeKey(entry.seed.name));
+      for (const c of entry.record.public_contact) {
+        if (c.kind === 'email') existingEmails.add(c.value.trim().toLowerCase());
+      }
+      for (const kc of entry.record.key_contacts ?? []) {
+        if (kc.email) existingEmails.add(kc.email.trim().toLowerCase());
+      }
+    }
+    let dupCount = 0;
+    const byStatus: Record<string, number> = {};
+    for (const entry of jsonEntries) {
+      const name = entry.record?.identity?.name || entry.seed?.name || '';
+      const emails = (entry.record?.public_contact ?? [])
+        .filter((c) => c.kind === 'email' && c.value?.includes('@'))
+        .map((c) => c.value.trim().toLowerCase());
+      const hit =
+        (name && existingNames.has(normalizeKey(name))) ||
+        emails.some((e) => existingEmails.has(e));
+      if (hit) dupCount += 1;
+      const st = resolveLeadStatus(entry);
+      byStatus[st] = (byStatus[st] ?? 0) + 1;
+    }
+    return {
+      total: jsonEntries.length,
+      duplicates: dupCount,
+      newCount: Math.max(0, jsonEntries.length - dupCount),
+      byStatus,
+    };
+  }, [bundle?.research, jsonEntries]);
 
   const duplicateStats = useMemo(() => {
     const existing = bundle?.research ?? [];
@@ -120,12 +165,58 @@ export default function ImportLeadsDialog() {
 
   const running = researchRun?.status === 'running';
   const selectedTarget = targets.find((t) => t.id === targetId) ?? targets[0];
-  const leadsToProcess = skipDuplicates ? duplicateStats.newCount : parsedLeads.length;
+  const leadsToProcess =
+    inputMode === 'json'
+      ? skipDuplicates
+        ? jsonStats.newCount
+        : jsonStats.total
+      : skipDuplicates
+        ? duplicateStats.newCount
+        : parsedLeads.length;
   const estBatches = Math.max(1, Math.ceil(leadsToProcess / 10));
   const estLowCost = Math.max(0.01, Number(((leadsToProcess / 200) * 0.25).toFixed(2)));
 
+  const parseJsonPayload = (text: string): ResearchEntry[] => {
+    const parsed = JSON.parse(text) as unknown;
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { entries?: unknown[] }).entries)
+        ? (parsed as { entries: unknown[] }).entries
+        : null;
+    if (!list || list.length === 0) {
+      throw new Error('JSON file must contain an array of MARCOM lead records (or { "entries": [...] }).');
+    }
+    const valid = list.filter(
+      (item): item is ResearchEntry =>
+        Boolean(item && typeof item === 'object' && 'record' in item && 'seed' in item),
+    );
+    if (valid.length === 0) {
+      throw new Error('No valid MARCOM prospect records found in this JSON file.');
+    }
+    return valid.slice(0, MAX_IMPORT_LEADS);
+  };
+
+  const handleJsonFileChange = async (file: File | null) => {
+    if (!file) return;
+    setLocalError(null);
+    setFileName(file.name);
+    try {
+      const text = await file.text();
+      const entries = parseJsonPayload(text);
+      setJsonEntries(entries);
+      setInputMode('json');
+    } catch (err) {
+      setJsonEntries([]);
+      setLocalError(err instanceof Error ? err.message : 'Could not parse the selected JSON file.');
+    }
+  };
+
   const handleFileChange = async (file: File | null) => {
     if (!file) return;
+    if (file.name.toLowerCase().endsWith('.json')) {
+      await handleJsonFileChange(file);
+      return;
+    }
     setLocalError(null);
     setFileName(file.name);
     setMappingOverride(null);
@@ -148,7 +239,46 @@ export default function ImportLeadsDialog() {
   };
 
   const handleSubmit = async () => {
-    if (!selectedTarget || running || submitting || isGuest) return;
+    if (running || submitting || isGuest) return;
+
+    if (inputMode === 'json') {
+      if (jsonEntries.length === 0) {
+        setLocalError('Upload a MARCOM JSON lead file first.');
+        return;
+      }
+      if (leadsToProcess === 0) {
+        setLocalError('All leads in this JSON file are already in this project. Uncheck "Skip duplicates" to update them.');
+        return;
+      }
+      setLocalError(null);
+      setSubmitting(true);
+      try {
+        const res = await authenticatedFetch(
+          `/api/projects/${encodeURIComponent(bundle.projectId)}/restore-leads`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              entries: jsonEntries,
+              skipDuplicates,
+            }),
+          },
+        );
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || `Failed to import MARCOM JSON (${res.status}).`);
+        }
+        await reload();
+        closeImportLeads();
+      } catch (err) {
+        setLocalError(err instanceof Error ? err.message : 'Could not import MARCOM JSON leads.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!selectedTarget) return;
     if (parsedLeads.length === 0) {
       setLocalError('Add at least one valid lead row before starting.');
       return;
@@ -199,8 +329,8 @@ export default function ImportLeadsDialog() {
           </div>
         )}
 
-        {/* Target Audience Selector */}
-        {targets.length > 0 && (
+        {/* Target Audience Selector (CSV / Paste modes) */}
+        {inputMode !== 'json' && targets.length > 0 && (
           <div className="flex flex-col gap-2">
             <label className="text-xs font-semibold uppercase tracking-wide text-[#9BA1AE]">
               Evaluate against Target Audience
@@ -255,11 +385,23 @@ export default function ImportLeadsDialog() {
             >
               Paste from Sheets / Excel / List
             </button>
-            {rawText.trim() && (
+            <button
+              type="button"
+              onClick={() => setInputMode('json')}
+              className={`rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition ${
+                inputMode === 'json'
+                  ? 'border-[#5BD69A] bg-[#0F3523] text-[#8EE6B6]'
+                  : 'border-[#2A2F39] bg-[#0E1014] text-[#A7ADB8] hover:border-[#3A3F4A]'
+              }`}
+            >
+              Restore MARCOM JSON ($0)
+            </button>
+            {(rawText.trim() || jsonEntries.length > 0) && (
               <button
                 type="button"
                 onClick={() => {
                   setRawText('');
+                  setJsonEntries([]);
                   setFileName(null);
                   setMappingOverride(null);
                   setLocalError(null);
@@ -271,7 +413,74 @@ export default function ImportLeadsDialog() {
             )}
           </div>
 
-          {inputMode === 'csv' ? (
+          {inputMode === 'json' ? (
+            <div className="flex flex-col gap-3">
+              <div
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const dropped = e.dataTransfer.files?.[0] ?? null;
+                  void handleJsonFileChange(dropped);
+                }}
+                onClick={() => jsonInputRef.current?.click()}
+                className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[#1F4A33] bg-[#0E1014] px-6 py-7 text-center transition hover:border-[#5BD69A]"
+              >
+                <input
+                  ref={jsonInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => void handleJsonFileChange(e.target.files?.[0] ?? null)}
+                />
+                <Icon name="upload" size={22} className="text-[#5BD69A]" />
+                <span className="text-sm font-semibold text-[#F1F2F4]">
+                  {fileName && jsonEntries.length > 0
+                    ? `Loaded: ${fileName} (${jsonEntries.length} leads)`
+                    : 'Click to upload MARCOM JSON transfer file or drag & drop here'}
+                </span>
+                <span className="text-xs text-[#8A909C]">
+                  Imports pre-researched MARCOM leads directly at $0 AI cost while preserving exact categories (Authors / Sponsors) and statuses (Sent, To Review, etc.).
+                </span>
+              </div>
+
+              {jsonStats.total > 0 && (
+                <div className="flex flex-col gap-2.5 rounded-2xl border border-[#1F4A33] bg-[#10261B]/50 p-4 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-full border border-[#2F6B4B] bg-[#10261B] px-2.5 py-0.5 font-semibold text-[#8EE6B6]">
+                        {jsonStats.total} MARCOM lead{jsonStats.total === 1 ? '' : 's'} ready ($0)
+                      </span>
+                      {Object.entries(jsonStats.byStatus).map(([st, cnt]) => {
+                        const cfg = LEAD_STATUS_CONFIG[st as keyof typeof LEAD_STATUS_CONFIG];
+                        return (
+                          <span
+                            key={st}
+                            className="rounded-full border border-[#2A2F39] bg-[#12151C] px-2.5 py-0.5 font-semibold text-[#F1F2F4]"
+                          >
+                            {cnt} {cfg ? cfg.shortLabel : st}
+                          </span>
+                        );
+                      })}
+                      {jsonStats.duplicates > 0 && (
+                        <span className="rounded-full border border-[#4A3B17] bg-[#231D10] px-2.5 py-0.5 font-semibold text-[#F2C36B]">
+                          {jsonStats.duplicates} duplicate{jsonStats.duplicates === 1 ? '' : 's'} in project
+                        </span>
+                      )}
+                    </div>
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[#C9CDD4]">
+                      <input
+                        type="checkbox"
+                        checked={skipDuplicates}
+                        onChange={(e) => setSkipDuplicates(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#5BD69A]"
+                      />
+                      Skip duplicates ({jsonStats.duplicates})
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : inputMode === 'csv' ? (
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
@@ -408,7 +617,8 @@ export default function ImportLeadsDialog() {
           </div>
         )}
 
-        {/* Waterfall Controls */}
+        {/* Waterfall Controls (CSV / Paste modes) */}
+        {inputMode !== 'json' && (
         <div className="flex flex-col gap-3 rounded-2xl border border-[#2A2F39] bg-[#0E1014] p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold uppercase tracking-wide text-[#9BE6EE]">
@@ -527,6 +737,7 @@ export default function ImportLeadsDialog() {
             )}
           </div>
         </div>
+        )}
 
         {running && (
           <p className="m-0 rounded-xl border border-[#2E6B75] bg-[#12313A] px-3.5 py-2.5 text-xs text-[#B5D9DE]">
@@ -544,7 +755,9 @@ export default function ImportLeadsDialog() {
       <div className="flex flex-wrap items-center gap-2.5 border-t border-[#2A2F39] px-7 pb-6 pt-4">
         <span className="flex min-w-[200px] flex-1 items-center gap-1.5 text-xs text-[#8A909C]">
           <Icon name="check" size={14} className="text-[#8EE6B6]" />
-          CSV emails &amp; links are preserved and ready for outreach immediately.
+          {inputMode === 'json'
+            ? 'Direct database restore — $0 AI cost, exact statuses and categories preserved.'
+            : 'CSV emails & links are preserved and ready for outreach immediately.'}
         </span>
         <button type="button" onClick={closeImportLeads} className={`${btnSecondary} h-[44px]`}>
           Cancel
@@ -552,13 +765,23 @@ export default function ImportLeadsDialog() {
         <button
           type="button"
           onClick={() => void handleSubmit()}
-          disabled={!selectedTarget || running || submitting || isGuest || leadsToProcess === 0}
+          disabled={
+            (inputMode !== 'json' && !selectedTarget) ||
+            running ||
+            submitting ||
+            isGuest ||
+            leadsToProcess === 0
+          }
           className={`${btnPrimary} h-[44px]`}
         >
           <Icon name="upload" size={15} stroke={2.2} />
           {submitting
-            ? 'Starting import…'
-            : `Import & Analyze ${leadsToProcess > 0 ? leadsToProcess : ''} Lead${leadsToProcess === 1 ? '' : 's'}`}
+            ? inputMode === 'json'
+              ? 'Importing leads…'
+              : 'Starting import…'
+            : inputMode === 'json'
+              ? `Restore ${leadsToProcess > 0 ? leadsToProcess : ''} Lead${leadsToProcess === 1 ? '' : 's'} ($0)`
+              : `Import & Analyze ${leadsToProcess > 0 ? leadsToProcess : ''} Lead${leadsToProcess === 1 ? '' : 's'}`}
         </button>
       </div>
     </Dialog>
