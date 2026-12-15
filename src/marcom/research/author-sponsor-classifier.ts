@@ -139,6 +139,49 @@ const SPONSOR_TEXT_PATTERN =
 const PUBLISHING_TARGET_PATTERN =
   /\b(publishing|publishers?|press|presses|author services|book[- ]?industry|imprints?|literary agenc)\b/i;
 
+/**
+ * Exact normalized names of the 27 publishing organisations from the archived Maya campaign,
+ * so if any of them already exist inside Sponsors they move cleanly into Publishing Organisations
+ * without ever reclassifying other Sponsors.
+ */
+const ARCHIVED_MAYA_PUBLISHING_ORG_NAMES = new Set<string>([
+  'allison busby',
+  'manhattan book group',
+  'publish authority',
+  'american publishing company',
+  'wtaw press',
+  'fbs publishing ltd',
+  'bowker',
+  'publishing push',
+  'pegasus publishers',
+  'salt publishing',
+  'authoright',
+  'nunabooks',
+  'netgalley',
+  'penguin publishing group',
+  'harpercollins publishers uk',
+  'vine publishing',
+  'flame tree publishing',
+  'whitefox publishing',
+  'extraordinary books',
+  'st martin s press',
+  'st martins press',
+  'collective ink books',
+  'independent book publishers association ibpa',
+  'publishers licensing services pls',
+  'the conrad press ltd',
+  'independent publishers of new england',
+  'inpress ltd',
+  'hachette uk',
+]);
+
+function normalizeOrgLookupName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 function normalizeText(value: string | null | undefined): string {
   return (value ?? '').replace(/[\u2010-\u2015\u2212]/g, '-').trim();
 }
@@ -225,10 +268,12 @@ export function classifyAuthorOrSponsor(
   const isExactPublishingTag =
     currentTargetId === PUBLISHING_ORGS_TARGET_ID ||
     currentTargetType.toLowerCase() === PUBLISHING_ORGS_TARGET_LABEL.toLowerCase();
+  const isArchivedMayaPublishingOrg =
+    entityKind !== 'person' && ARCHIVED_MAYA_PUBLISHING_ORG_NAMES.has(normalizeOrgLookupName(name));
 
-  // Publishing Organisations is strictly reserved for leads explicitly imported into or
-  // manually assigned to Publishing Organisations — never auto-reclassify other Sponsors into it.
-  if (isExactPublishingTag) {
+  // Publishing Organisations is strictly reserved for leads explicitly imported/assigned to
+  // Publishing Organisations or matching the exact 27 publishing organisations from the archived Maya DB.
+  if (isExactPublishingTag || isArchivedMayaPublishingOrg) {
     const { targetId, targetType } = targetMetaForCategory('publishing_organisations');
     return {
       recordId: r.record_id,
@@ -238,8 +283,10 @@ export function classifyAuthorOrSponsor(
       targetId,
       targetType,
       confidence: 'high',
-      reason: 'Assigned to Publishing Organisations',
-      signals: ['Database category: Publishing Organisations'],
+      reason: isExactPublishingTag
+        ? 'Assigned to Publishing Organisations'
+        : 'Publishing organisation from archived Maya campaign',
+      signals: ['Publishing Organisations category'],
       currentTargetId,
       currentTargetType: currentTargetType || targetType,
       needsUpdate:

@@ -178,33 +178,33 @@ function CategorySplitCard({
       </div>
 
       {/* Exact breakdown of where every single lead in this category sits */}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-        <div className="flex flex-col rounded-xl border border-[#235360]/60 bg-[#12313A]/40 px-3 py-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#9BE6EE]">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        <div className="flex min-w-0 flex-col rounded-xl border border-[#235360]/60 bg-[#12313A]/40 px-3 py-2">
+          <span className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#9BE6EE]">
             Sent
           </span>
           <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.sentOnly}</span>
         </div>
-        <div className="flex flex-col rounded-xl border border-[#235D67]/60 bg-[#13383F]/40 px-3 py-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#5ED3DF]">
+        <div className="flex min-w-0 flex-col rounded-xl border border-[#235D67]/60 bg-[#13383F]/40 px-3 py-2">
+          <span className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#5ED3DF]">
             Engaged
           </span>
           <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.engaged}</span>
         </div>
-        <div className="flex flex-col rounded-xl border border-[#1A5A3B]/60 bg-[#0F3523]/40 px-3 py-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#5BD69A]">
+        <div className="flex min-w-0 flex-col rounded-xl border border-[#1A5A3B]/60 bg-[#0F3523]/40 px-3 py-2">
+          <span className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#5BD69A]">
             Qualified
           </span>
           <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.qualified}</span>
         </div>
-        <div className="flex flex-col rounded-xl border border-[#57461F]/60 bg-[#3A2F17]/40 px-3 py-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#F2C36B]">
+        <div className="flex min-w-0 flex-col rounded-xl border border-[#57461F]/60 bg-[#3A2F17]/40 px-3 py-2">
+          <span className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#F2C36B]">
             To Review
           </span>
           <span className="text-lg font-semibold text-[#F1F2F4]">{waitingTotal}</span>
         </div>
-        <div className="flex flex-col rounded-xl border border-[#4D2420]/60 bg-[#2A1715]/50 px-3 py-2">
-          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#F7B1AA]">
+        <div className="flex min-w-0 flex-col rounded-xl border border-[#4D2420]/60 bg-[#2A1715]/50 px-3 py-2">
+          <span className="truncate text-[10px] font-semibold uppercase tracking-wide text-[#F7B1AA]">
             Rejected
           </span>
           <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.rejected}</span>
