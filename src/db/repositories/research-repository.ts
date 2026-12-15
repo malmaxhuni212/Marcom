@@ -10,6 +10,7 @@ import {
   evidenceItems,
   jobItems,
   jobs,
+  personalizationProfiles,
   prospectIdentifiers,
   prospects,
   providerOperations,
@@ -1392,4 +1393,175 @@ export async function deleteBatchResearch(actor: ActorContext, campaignId: strin
 
 export async function deleteProjectResearch(actor: ActorContext, campaignId: string, database: MarcomDatabase = getDatabase()) {
   await deleteResults(actor, campaignId, undefined, database);
+}
+
+export interface ProspectCategoryAssignment {
+  recordId: string;
+  targetId: string;
+  targetType: string;
+}
+
+/**
+ * Atomically updates prospect target category assignments (`brief_target_id`, `target_type`)
+ * across `research_results`, `campaign_prospects.custom_fields`, and `personalization_profiles`
+ * inside a single PostgreSQL transaction with an audit event.
+ */
+export async function applyProspectCategoryAssignments(
+  actor: ActorContext,
+  campaignId: string,
+  assignments: ProspectCategoryAssignment[],
+  database: MarcomDatabase = getDatabase(),
+): Promise<{ updatedCount: number; updatedPersonalizations: number }> {
+  if (!UUID_REGEX.test(campaignId) || assignments.length === 0) {
+    return { updatedCount: 0, updatedPersonalizations: 0 };
+  }
+
+  const assignmentByRecordId = new Map(
+    assignments.map((item) => [item.recordId, item]),
+  );
+
+  return database.transaction(async (transaction) => {
+    const rows = await transaction
+      .selectDistinctOn([campaignProspects.id], {
+        resultId: researchResults.id,
+        metadata: researchResults.metadata,
+        campaignProspectId: campaignProspects.id,
+        customFields: campaignProspects.customFields,
+      })
+      .from(researchResults)
+      .innerJoin(researchRuns, eq(researchRuns.id, researchResults.researchRunId))
+      .innerJoin(jobs, eq(jobs.id, researchRuns.jobId))
+      .innerJoin(campaignProspects, eq(campaignProspects.id, researchResults.campaignProspectId))
+      .where(
+        and(
+          eq(researchRuns.campaignId, campaignId),
+          eq(jobs.workspaceId, actor.workspaceId),
+        ),
+      )
+      .orderBy(campaignProspects.id, desc(researchResults.createdAt));
+
+    const now = new Date();
+    let updatedCount = 0;
+    const targetByCampaignProspectId = new Map<string, ProspectCategoryAssignment>();
+
+    for (const row of rows) {
+      const entry = readEntry(row.metadata);
+      if (!entry) continue;
+      const assignment = assignmentByRecordId.get(entry.record.record_id);
+      if (!assignment) continue;
+
+      targetByCampaignProspectId.set(row.campaignProspectId, assignment);
+
+      const alreadyMatches =
+        entry.record.brief_target_id === assignment.targetId &&
+        entry.record.target_type === assignment.targetType;
+
+      const currentCustomFields =
+        row.customFields && typeof row.customFields === 'object'
+          ? (row.customFields as Record<string, unknown>)
+          : {};
+      const customFieldMatches = currentCustomFields.targetType === assignment.targetType;
+
+      if (alreadyMatches && customFieldMatches) continue;
+
+      const updatedEntry: ResearchEntry = {
+        ...entry,
+        record: {
+          ...entry.record,
+          brief_target_id: assignment.targetId,
+          target_type: assignment.targetType,
+        },
+      };
+
+      await transaction
+        .update(researchResults)
+        .set({
+          metadata: entrySnapshot({
+            ...updatedEntry,
+            record: { ...updatedEntry.record, project_id: campaignId },
+          }),
+          updatedAt: now,
+        })
+        .where(eq(researchResults.id, row.resultId));
+
+      await transaction
+        .update(campaignProspects)
+        .set({
+          customFields: {
+            ...currentCustomFields,
+            targetType: assignment.targetType,
+          },
+          updatedAt: now,
+        })
+        .where(eq(campaignProspects.id, row.campaignProspectId));
+
+      updatedCount += 1;
+    }
+
+    // Keep personalization_profiles.payload.target_type aligned with the recategorized prospects
+    let updatedPersonalizations = 0;
+    const profiles = await transaction
+      .select({
+        id: personalizationProfiles.id,
+        recordId: personalizationProfiles.recordId,
+        campaignProspectId: personalizationProfiles.campaignProspectId,
+        payload: personalizationProfiles.payload,
+      })
+      .from(personalizationProfiles)
+      .where(
+        and(
+          eq(personalizationProfiles.workspaceId, actor.workspaceId),
+          eq(personalizationProfiles.campaignId, campaignId),
+        ),
+      );
+
+    for (const profile of profiles) {
+      const assignment =
+        assignmentByRecordId.get(profile.recordId) ??
+        targetByCampaignProspectId.get(profile.campaignProspectId);
+      if (!assignment) continue;
+
+      const payloadObj =
+        profile.payload && typeof profile.payload === 'object'
+          ? (profile.payload as Record<string, unknown>)
+          : null;
+      if (!payloadObj || payloadObj.target_type === assignment.targetType) continue;
+
+      await transaction
+        .update(personalizationProfiles)
+        .set({
+          payload: {
+            ...payloadObj,
+            target_type: assignment.targetType,
+          },
+          updatedAt: now,
+        })
+        .where(eq(personalizationProfiles.id, profile.id));
+      updatedPersonalizations += 1;
+    }
+
+    if (updatedCount > 0 || updatedPersonalizations > 0) {
+      const countsByCategory: Record<string, number> = {};
+      for (const item of assignments) {
+        countsByCategory[item.targetType] = (countsByCategory[item.targetType] ?? 0) + 1;
+      }
+      await transaction.insert(auditEvents).values({
+        id: randomUUID(),
+        workspaceId: actor.workspaceId,
+        campaignId,
+        actorType: 'membership',
+        actorMembershipId: actor.membershipId,
+        action: 'campaign.prospects_recategorized',
+        subjectType: 'campaign',
+        subjectId: campaignId,
+        safeDiff: {
+          updatedProspects: updatedCount,
+          updatedPersonalizations,
+          countsByCategory,
+        },
+      });
+    }
+
+    return { updatedCount, updatedPersonalizations };
+  });
 }
