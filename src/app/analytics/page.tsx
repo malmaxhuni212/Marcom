@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import { authenticatedFetch } from '@/auth/client';
 import AppShell, { PageFrame, ProjectGate } from '@/components/workspace/AppShell';
+import MatchInboxRepliesDialog from '@/components/workspace/MatchInboxRepliesDialog';
 import { useWorkspace } from '@/components/workspace/WorkspaceContext';
 import {
   btnPrimary,
@@ -239,6 +240,7 @@ function AnalyticsBody() {
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [forceShowSplit, setForceShowSplit] = useState(false);
+  const [showInboxSyncDialog, setShowInboxSyncDialog] = useState(false);
   const [showAuditTable, setShowAuditTable] = useState(false);
   const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
   const [auditSearch, setAuditSearch] = useState('');
@@ -416,6 +418,16 @@ function AnalyticsBody() {
               {analytics.responseRatePct}% engaged / qualified
             </Pill>
           )}
+          {canPersistSplit && (
+            <button
+              type="button"
+              onClick={() => setShowInboxSyncDialog(true)}
+              className={`${btnSecondary} h-8 px-3 text-xs`}
+            >
+              <Icon name="mail" size={13} />
+              Match Inbox Replies → Engaged
+            </button>
+          )}
           {!showSplitSection && bundle.research.length > 0 && (
             <button
               type="button"
@@ -428,6 +440,13 @@ function AnalyticsBody() {
           )}
         </div>
       </header>
+
+      {syncNotice && !showSplitSection && (
+        <div className="flex items-start gap-2 rounded-xl border border-[#1B5740] bg-[#0F2A20] px-4 py-3 text-xs text-[#9BE6C5]">
+          <Icon name="check" size={14} className="mt-0.5 text-[#5BD69A]" />
+          <span>{syncNotice}</span>
+        </div>
+      )}
 
       {/* Project-wide Lead Status Overview — Every Single Lead Accounted For */}
       <section className={`${card} flex flex-col gap-5 p-6`}>
@@ -851,6 +870,17 @@ function AnalyticsBody() {
             </div>
           )}
         </section>
+      )}
+
+      {showInboxSyncDialog && (
+        <MatchInboxRepliesDialog
+          onClose={() => setShowInboxSyncDialog(false)}
+          onApplied={async (message) => {
+            setSyncError(null);
+            await reload();
+            setSyncNotice(message);
+          }}
+        />
       )}
     </PageFrame>
   );
