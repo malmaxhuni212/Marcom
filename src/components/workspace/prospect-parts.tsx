@@ -370,7 +370,7 @@ export function MoreResearchDialog({
         <div className="flex gap-2.5 rounded-xl border border-[#22262E] bg-[#0E1014] px-3.5 py-3 text-[13px] leading-snug text-[#A7ADB8]">
           <Icon name="info" size={16} className="mt-px text-[#5ED3DF]" />
           <span>
-            You can <strong className="text-[#F1F2F4]">save to the More Research tab</strong> to differentiate and track this lead, or click <strong className="text-[#5ED3DF]">Research now</strong> to have the agent immediately run live web research.
+            You can <strong className="text-[#F1F2F4]">save to Needs deeper research</strong> to differentiate and track this lead, or click <strong className="text-[#5ED3DF]">Research now</strong> to have the agent immediately run live web research.
           </span>
         </div>
         {error && <p role="alert" className="m-0 text-[13px] text-[#F7B1AA]">{error}</p>}
@@ -384,7 +384,7 @@ export function MoreResearchDialog({
             onClick={submit}
             className={`${btnSecondary} h-[44px] border-[#2E6B75] bg-[#12313A] px-4 text-[13px] font-semibold text-[#9BE6EE] hover:bg-[#183D48]`}
           >
-            <Icon name="search" size={14} stroke={2} /> {saving ? 'Saving…' : 'Move to More research tab'}
+            <Icon name="search" size={14} stroke={2} /> {saving ? 'Saving…' : 'Save to Needs deeper research'}
           </button>
           {onResearchNow && (
             <button

@@ -526,13 +526,12 @@ export function normalizeTabId(tabId?: string | null): LeadStatus | 'all' {
   if (!tabId || tabId === 'all') return 'all';
   if (tabId === 'needs_review' || tabId === 'review') return 'to_review';
   if (tabId === 'shortlisted' || tabId === 'approved' || tabId === 'personalized' || tabId === 'personalised') return 'personalized';
-  if (tabId === 'enrichment_requested' || tabId === 'more') return 'more_research';
+  if (tabId === 'enrichment_requested' || tabId === 'more' || tabId === 'more_research') return 'all';
   if (
     tabId === 'to_review' ||
     tabId === 'sent' ||
     tabId === 'engaged' ||
     tabId === 'qualified' ||
-    tabId === 'more_research' ||
     tabId === 'rejected'
   ) {
     return tabId as LeadStatus;
@@ -697,7 +696,11 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
   const [gapFilter, setGapFilter] = useState<
     'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | null
-  >(null);
+  >(() =>
+    initialTab === 'more_research' || initialTab === 'enrichment_requested'
+      ? 'needs_research'
+      : null,
+  );
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<SortOrder>('newest');
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
@@ -1833,7 +1836,6 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     { id: 'sent', label: `Sent · ${counts.sent}` },
     { id: 'engaged', label: `Engaged · ${counts.engaged}`, dot: true, dotColor: '#5ED3DF' },
     { id: 'qualified', label: `Qualified · ${counts.qualified}`, dot: true, dotColor: '#5BD69A' },
-    { id: 'more_research', label: `More research · ${counts.more_research}` },
     { id: 'rejected', label: `Rejected · ${counts.rejected}` },
   ];
 
@@ -1844,7 +1846,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     : tab === 'personalized';
   const showResearchConfigButton = gapFilter
     ? gapFilter === 'low_fit' || gapFilter === 'needs_research'
-    : tab === 'all' || tab === 'to_review' || tab === 'more_research';
+    : tab === 'all' || tab === 'to_review';
 
   const handleQuickReview = () => {
     const firstInVisible = visible.find((entry) => resolveLeadStatus(entry, sentIds) === 'to_review');
@@ -2055,7 +2057,6 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       'sent',
       'engaged',
       'qualified',
-      'more_research',
       'rejected',
     ];
     const idx = order.indexOf(tab);
@@ -2441,20 +2442,8 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
             </div>
           )}
 
-          {/* Banner for More Research Tab */}
-          {!gapFilter && tab === 'more_research' && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#2E6B75] bg-[#12313A] py-3 pl-4 pr-3.5">
-              <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                <Icon name="search" size={17} className="text-[#5ED3DF]" />
-                <span className="text-sm text-[#B5D9DE]">
-                  <strong className="text-[#F1F2F4]">{counts.more_research} {counts.more_research === 1 ? 'lead' : 'leads'} flagged for more research.</strong> Click any lead to see instructions or run live research.
-                </span>
-              </div>
-            </div>
-          )}
-
           {/* Banner for Rejected Tab */}
-          {tab === 'rejected' && (
+          {!gapFilter && tab === 'rejected' && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#5A3A38] bg-[#1C1517] py-3 pl-4 pr-3.5">
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <Icon name="x" size={17} className="text-[#F28B82]" />
@@ -3656,7 +3645,7 @@ function ProspectDetailPanel({
       if (nextStatus === 'rejected') {
         onDecisionNotice?.(`Moved ${name} to the Rejected tab.`);
       } else if (nextStatus === 'enrichment_requested') {
-        onDecisionNotice?.(`Moved ${name} to the More research tab.`);
+        onDecisionNotice?.(`Flagged ${name} under Needs deeper research.`);
       } else if (nextStatus === 'shortlisted' && !hasDraft) {
         onPersonalise(leadSettings);
       }
@@ -4347,7 +4336,7 @@ function ProspectDetailPanel({
               </p>
             )}
             <div className="text-[11px] text-[#A7ADB8]">
-              This lead is saved in the <strong>More research</strong> tab and kept out of active outreach drafts until verified.
+              This lead is saved under <strong>Needs deeper research</strong> and kept out of active outreach drafts until verified.
             </div>
           </div>
         )}
@@ -4383,10 +4372,10 @@ function ProspectDetailPanel({
           aria-label="Rate Lead and Search Quality"
           className="flex flex-col gap-2.5 rounded-2xl border border-[#2B2752] bg-[#141322] p-4"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Icon name="sparkle" size={15} className="text-[#B1A6FF]" />
-              <span className="text-[13px] font-bold text-[#F1F2F4]">
+          <div className="flex h-6 items-center justify-between gap-2 overflow-hidden">
+            <div className="flex min-w-0 items-center gap-2">
+              <Icon name="sparkle" size={15} className="shrink-0 text-[#B1A6FF]" />
+              <span className="truncate text-[13px] font-bold text-[#F1F2F4]">
                 Rate Lead &amp; MARCOM Search Quality (1–10)
               </span>
             </div>
@@ -4396,7 +4385,7 @@ function ProspectDetailPanel({
                 const def = getLeadRatingDefinition(previewScore);
                 return (
                   <span
-                    className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                    className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full border px-2.5 text-xs font-bold tabular-nums transition-colors duration-150 ${
                       previewScore >= 7
                         ? 'border-[#2F6B4B] bg-[#10261B] text-[#8EE6B6]'
                         : previewScore <= 4
@@ -4404,13 +4393,13 @@ function ProspectDetailPanel({
                           : 'border-[#4A3B17] bg-[#261E0E] text-[#F2C36B]'
                     }`}
                   >
-                    ★ {previewScore}/10 · {def.label} ({def.probabilityCue})
+                    ★ {previewScore}/10 · {def.shortLabel}
                   </span>
                 );
               }
               return (
-                <span className="text-xs text-[#9B97B8]">
-                  Hover any number 1–10 to see its exact AI search weight
+                <span className="inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full border border-[#25233D] bg-[#10101B] px-2.5 text-[11px] font-medium text-[#9B97B8]">
+                  Unrated
                 </span>
               );
             })()}
@@ -4436,7 +4425,7 @@ function ProspectDetailPanel({
                   onFocus={() => setHoveredInlineRating(num)}
                   onBlur={() => setHoveredInlineRating(null)}
                   onClick={() => onRateLead?.(num, note.trim() || undefined)}
-                  className={`flex h-9 items-center justify-center rounded-lg border text-xs font-bold transition ${
+                  className={`flex h-9 items-center justify-center rounded-lg border text-xs font-bold tabular-nums transition-colors duration-150 ${
                     active
                       ? isHigh
                         ? 'border-[#5BD69A] bg-[#5BD69A] text-[#0E1014]'
@@ -4460,19 +4449,29 @@ function ProspectDetailPanel({
             if (detailScore !== null) {
               const def = getLeadRatingDefinition(detailScore);
               return (
-                <div className="rounded-lg border border-[#25233D] bg-[#10101B] px-3 py-2 text-[11px] leading-relaxed text-[#C9CDD4]">
-                  <strong className="text-[#F1F2F4]">
-                    {def.score}/10 — {def.label}:
-                  </strong>{' '}
-                  {def.uiDescription}
+                <div className="flex h-[68px] flex-col justify-center gap-0.5 overflow-hidden rounded-lg border border-[#25233D] bg-[#10101B] px-3 py-2 text-[11px] leading-snug text-[#C9CDD4] transition-colors duration-150">
+                  <div className="flex items-center justify-between gap-2">
+                    <strong className="truncate text-[#F1F2F4]">
+                      {def.score}/10 — {def.label}
+                    </strong>
+                    <span className="shrink-0 whitespace-nowrap text-[10.5px] text-[#9B97B8]">
+                      {def.probabilityCue}
+                    </span>
+                  </div>
+                  <span className="line-clamp-2 text-[#C9CDD4]">{def.uiDescription}</span>
                 </div>
               );
             }
             return (
-              <div className="flex items-center justify-between text-[11px] text-[#8A909C]">
-                <span>1: Hard Exclude · 3: Soft Exclude</span>
-                <span>5: Borderline · 6: Baseline</span>
-                <span>8: High-Priority · 10: Ideal</span>
+              <div className="flex h-[68px] flex-col justify-center gap-1 overflow-hidden rounded-lg border border-[#25233D]/70 bg-[#10101B]/70 px-3 py-2 text-[11px] leading-snug text-[#8A909C]">
+                <span className="truncate font-medium text-[#C9CDD4]">
+                  Hover any number 1–10 to preview its exact AI search weight
+                </span>
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span>1: Hard Exclude · 3: Soft Exclude</span>
+                  <span>5: Borderline · 6: Baseline</span>
+                  <span>8: High-Priority · 10: Ideal</span>
+                </div>
               </div>
             );
           })()}
@@ -6033,16 +6032,16 @@ function LeadRatingTransitionDialog({
 
         {/* 1-10 Selector Grid */}
         <div className="flex flex-col gap-2">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#D5D8DE]">
-            <span>Your Rating (hover any score 1–10 for its exact effect)</span>
+          <div className="flex h-5 items-center justify-between gap-2 overflow-hidden text-xs font-semibold text-[#D5D8DE]">
+            <span className="truncate">Your Rating (hover any score 1–10)</span>
             <span
-              className={
+              className={`shrink-0 whitespace-nowrap tabular-nums transition-colors duration-150 ${
                 activeScore >= 7
                   ? 'text-[#8EE6B6]'
                   : activeScore <= 4
                     ? 'text-[#F7B1AA]'
                     : 'text-[#F2C36B]'
-              }
+              }`}
             >
               {hoveredRating !== null ? 'Preview: ' : 'Selected: '}
               {activeScore}/10 · {activeDef.shortLabel}
@@ -6068,7 +6067,7 @@ function LeadRatingTransitionDialog({
                   onFocus={() => setHoveredRating(num)}
                   onBlur={() => setHoveredRating(null)}
                   onClick={() => setSelectedRating(num)}
-                  className={`flex h-10 items-center justify-center rounded-xl border text-sm font-bold transition ${
+                  className={`flex h-10 items-center justify-center rounded-xl border text-sm font-bold tabular-nums transition-colors duration-150 ${
                     active
                       ? isHigh
                         ? 'border-[#5BD69A] bg-[#5BD69A] text-[#0E1014] shadow-[0_0_16px_rgba(91,214,154,0.35)]'
@@ -6094,9 +6093,9 @@ function LeadRatingTransitionDialog({
           </div>
         </div>
 
-        {/* How MARCOM Search learns from this exact score (1–10) */}
+        {/* How MARCOM Search learns from this exact score (1–10) — fixed height prevents vertical modal jitter */}
         <div
-          className={`flex flex-col gap-1 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+          className={`flex h-[88px] flex-col justify-center gap-1 overflow-hidden rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed transition-colors duration-150 ${
             activeScore >= 7
               ? 'border-[#1F4A33] bg-[#10261B] text-[#B7D9C6]'
               : activeScore <= 4
@@ -6105,12 +6104,14 @@ function LeadRatingTransitionDialog({
           }`}
         >
           <div className="flex items-center justify-between gap-2 font-semibold">
-            <span>
+            <span className="truncate">
               {activeDef.score}/10 — {activeDef.label}
             </span>
-            <span className="text-[11px] opacity-85">{activeDef.probabilityCue}</span>
+            <span className="shrink-0 whitespace-nowrap text-[11px] opacity-85">
+              {activeDef.probabilityCue}
+            </span>
           </div>
-          <span>{activeDef.uiDescription}</span>
+          <span className="line-clamp-2">{activeDef.uiDescription}</span>
         </div>
 
         {/* Optional feedback note */}
@@ -6175,7 +6176,7 @@ function LeadRatingTransitionDialog({
                 setSubmitting(false);
               }
             }}
-            className={`${btnPrimary} h-10 px-4 text-xs`}
+            className={`${btnPrimary} h-10 px-4 text-xs tabular-nums`}
           >
             {submitting
               ? 'Saving…'
