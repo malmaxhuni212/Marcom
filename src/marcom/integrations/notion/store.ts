@@ -521,11 +521,40 @@ async function writeAllProjectNotionSyncs(
   }
 }
 
+export async function listProjectNotionSyncs(): Promise<Record<string, NotionProjectSyncRecord>> {
+  return readAllProjectNotionSyncs();
+}
+
 export async function getProjectNotionSync(
   projectId: string,
 ): Promise<NotionProjectSyncRecord | null> {
   const all = await readAllProjectNotionSyncs();
   return all[projectId] ?? null;
+}
+
+export async function deleteProjectNotionSync(projectId: string): Promise<boolean> {
+  if (!projectId) return false;
+  const all = await readAllProjectNotionSyncs();
+  if (!all[projectId]) return false;
+  delete all[projectId];
+  await writeAllProjectNotionSyncs(all);
+  return true;
+}
+
+export async function deleteProjectNotionSyncs(projectIds: string[]): Promise<number> {
+  if (!projectIds.length) return 0;
+  const all = await readAllProjectNotionSyncs();
+  let removed = 0;
+  for (const id of projectIds) {
+    if (id && all[id]) {
+      delete all[id];
+      removed += 1;
+    }
+  }
+  if (removed > 0) {
+    await writeAllProjectNotionSyncs(all);
+  }
+  return removed;
 }
 
 export function sanitizeProjectSyncRecordForClient(

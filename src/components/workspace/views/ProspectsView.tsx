@@ -1187,6 +1187,36 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     }
   };
 
+  const handleUnlinkNotion = async () => {
+    if (!projectId || syncingNotion) return;
+    if (
+      !window.confirm(
+        'Remove the Notion workspace link from this project? Your leads and drafts in MARCOM stay untouched.',
+      )
+    ) {
+      return;
+    }
+    setSyncingNotion(true);
+    setNotionNotice(null);
+    try {
+      const res = await authenticatedFetch(`/api/projects/${projectId}/notion/sync`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to unlink Notion from this project.');
+      }
+      setNotionUrl(null);
+      setNotionProspectPageIds({});
+      setStoredNotionSyncFingerprint(projectId, '');
+      setNotionNotice({ tone: 'info', text: 'Notion workspace unlinked from this project.' });
+    } catch (err) {
+      setActionError((err as Error).message || 'Could not unlink Notion.');
+    } finally {
+      setSyncingNotion(false);
+    }
+  };
+
   // Load persisted sent records for this project and keep in sync with shared server `relationship_status`
   useEffect(() => {
     if (!projectId) return;
@@ -2150,15 +2180,28 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
               </button>
             ) : null}
             {notionUrl && (
-              <a
-                href={notionUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className={`${btnSecondary} h-11 px-4 text-[13px] inline-flex items-center gap-2`}
-                title="Open Campaign Hub and Prospects in Notion"
-              >
-                <Icon name="external" size={15} /> Open in Notion
-              </a>
+              <>
+                <a
+                  href={notionUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={`${btnSecondary} h-11 px-4 text-[13px] inline-flex items-center gap-2`}
+                  title="Open Campaign Hub and Prospects in Notion"
+                >
+                  <Icon name="external" size={15} /> Open in Notion
+                </a>
+                {!isGuest && (
+                  <button
+                    type="button"
+                    onClick={() => void handleUnlinkNotion()}
+                    disabled={syncingNotion}
+                    className={`${btnDanger} h-11 px-3.5 text-[13px] inline-flex items-center gap-1.5`}
+                    title="Remove Notion workspace integration from this project"
+                  >
+                    <Icon name="x" size={14} /> Unlink Notion
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"

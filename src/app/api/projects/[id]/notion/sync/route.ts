@@ -31,6 +31,7 @@ import {
 import { readCampaignMemory } from '@/marcom/memory/server-store';
 import { buildAdaptivePersonalizationEntry } from '@/marcom/agents/personalization/agent';
 import {
+  deleteProjectNotionSync,
   getProjectNotionConnection,
   getProjectNotionSync,
   sanitizeProjectSyncRecordForClient,
@@ -464,6 +465,27 @@ export async function POST(req: Request, context: RouteContext) {
     return NextResponse.json(result);
   } catch (err) {
     const msg = (err as Error).message || 'Failed to sync campaign to Notion.';
+    return NextResponse.json({ error: msg }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: Request, context: RouteContext) {
+  const { id } = await context.params;
+  const access = await authorizeCampaignRequest(req, id, {
+    allowGuest: true,
+    permission: 'notion:manage',
+  });
+  if (!access.ok) return access.response;
+
+  try {
+    const removed = await deleteProjectNotionSync(id);
+    return NextResponse.json({
+      success: true,
+      unlinked: true,
+      removed,
+    });
+  } catch (err) {
+    const msg = (err as Error).message || 'Failed to unlink Notion from this project.';
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }

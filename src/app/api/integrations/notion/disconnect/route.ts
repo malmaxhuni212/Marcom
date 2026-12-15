@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { authorizeApiRequest } from '@/auth/access';
+import { hasRolePermission } from '@/auth/permissions';
+import { isDatabaseConfigured } from '@/db/env';
+import { listAccessibleCampaigns } from '@/db/repositories/campaign-repository';
 import {
+  deleteProjectNotionSyncs,
   disconnectNotion,
   setNotionConnectionCookieOnResponse,
 } from '@/marcom/integrations/notion/store';
@@ -10,8 +14,33 @@ export async function POST(req: Request) {
   if (!access.ok) return access.response;
 
   try {
+    const body = (await req.json().catch(() => ({}))) as {
+      unlinkAllProjects?: boolean;
+      projectIds?: string[];
+    };
+
+    const shouldUnlinkAll = body.unlinkAllProjects !== false;
+    let unlinkedProjectsCount = 0;
+
+    if (!access.isGuest && isDatabaseConfigured() && (shouldUnlinkAll || Array.isArray(body.projectIds))) {
+      const accessible = await listAccessibleCampaigns(access.actor).catch(() => []);
+      const editableIds = new Set(
+        accessible
+          .filter((item) => hasRolePermission(item.role, 'notion:manage'))
+          .map((item) => item.project.project_id),
+      );
+      const targetIds = Array.isArray(body.projectIds)
+        ? body.projectIds.filter((id) => typeof id === 'string' && editableIds.has(id))
+        : [...editableIds];
+      unlinkedProjectsCount = await deleteProjectNotionSyncs(targetIds);
+    }
+
     await disconnectNotion(req);
-    const response = NextResponse.json({ success: true, disconnected: true });
+    const response = NextResponse.json({
+      success: true,
+      disconnected: true,
+      unlinkedProjectsCount,
+    });
     setNotionConnectionCookieOnResponse(response, null, req);
     return response;
   } catch (err) {

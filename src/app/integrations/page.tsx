@@ -22,6 +22,13 @@ interface AccessiblePageOption {
   parentType?: string;
 }
 
+interface LinkedProjectOption {
+  projectId: string;
+  projectName: string;
+  workspaceName: string | null;
+  campaignPageUrl: string | null;
+}
+
 interface NotionStatus {
   connected: boolean;
   workspaceName?: string | null;
@@ -31,6 +38,7 @@ interface NotionStatus {
   defaultParentPageId?: string | null;
   defaultParentPageTitle?: string | null;
   accessiblePages?: AccessiblePageOption[];
+  linkedProjects?: LinkedProjectOption[];
 }
 
 const STATIC_INTEGRATIONS = [
@@ -151,18 +159,31 @@ function IntegrationsContent() {
     }
   }
 
-  async function handleDisconnect() {
-    if (!confirm('Are you sure you want to disconnect your Notion workspace?')) return;
+  async function handleDisconnect(unlinkAllProjects = true) {
+    const linkedCount = notionStatus?.linkedProjects?.length ?? 0;
+    const promptMsg =
+      unlinkAllProjects && linkedCount > 0
+        ? `Disconnect your Notion workspace and unlink Notion from ${linkedCount} project${linkedCount === 1 ? '' : 's'}?`
+        : 'Are you sure you want to disconnect your Notion workspace?';
+    if (!confirm(promptMsg)) return;
     setIsDisconnecting(true);
     try {
       const res = await authenticatedFetch('/api/integrations/notion/disconnect', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unlinkAllProjects }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
-        setNotionStatus({ connected: false });
-        setBanner({ type: 'success', message: 'Notion disconnected successfully.' });
+        setNotionStatus({ connected: false, linkedProjects: [] });
+        const unlinked = typeof data.unlinkedProjectsCount === 'number' ? data.unlinkedProjectsCount : 0;
+        setBanner({
+          type: 'success',
+          message:
+            unlinked > 0
+              ? `Notion workspace disconnected and unlinked from ${unlinked} project${unlinked === 1 ? '' : 's'}.`
+              : 'Notion disconnected successfully.',
+        });
       } else {
         setBanner({
           type: 'error',
@@ -256,7 +277,7 @@ function IntegrationsContent() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleDisconnect}
+                  onClick={() => void handleDisconnect(true)}
                   disabled={isDisconnecting}
                   className={`${btnDanger} !py-1.5 !px-3 text-xs`}
                 >
@@ -274,6 +295,33 @@ function IntegrationsContent() {
             )}
           </div>
         </div>
+
+        {notionStatus?.linkedProjects && notionStatus.linkedProjects.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#3A2F17] bg-[#1D1912] px-4 py-3">
+            <div className="flex flex-col gap-0.5">
+              <span className="text-xs font-semibold text-[#F2C36B]">
+                Linked Projects ({notionStatus.linkedProjects.length})
+              </span>
+              <span className="text-xs text-[#C9CDD4]">
+                {notionStatus.linkedProjects
+                  .map((p) =>
+                    p.workspaceName
+                      ? `${p.projectName} (${p.workspaceName})`
+                      : p.projectName,
+                  )
+                  .join(' · ')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleDisconnect(true)}
+              disabled={isDisconnecting}
+              className={`${btnDanger} !py-1.5 !px-3 text-xs`}
+            >
+              {isDisconnecting ? 'Unlinking…' : 'Unlink Notion from All Projects'}
+            </button>
+          </div>
+        )}
 
         {notionStatus?.connected && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2A2F39] bg-[#10141A] px-4 py-3">

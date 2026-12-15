@@ -1,8 +1,11 @@
 import { NextResponse } from 'next/server';
 import { authorizeApiRequest } from '@/auth/access';
+import { isDatabaseConfigured } from '@/db/env';
+import { listAccessibleCampaigns } from '@/db/repositories/campaign-repository';
 import {
   getNotionConnection,
   getNotionConnectionStatus,
+  listProjectNotionSyncs,
   setNotionConnectionCookieOnResponse,
   updateDefaultNotionParentPage,
 } from '@/marcom/integrations/notion/store';
@@ -10,7 +13,10 @@ import {
   getNotionOAuthConfig,
   searchNotionAccessiblePages,
 } from '@/marcom/integrations/notion/client';
-import type { NotionAccessiblePage } from '@/marcom/integrations/notion/types';
+import type {
+  NotionAccessiblePage,
+  NotionProjectSyncRecord,
+} from '@/marcom/integrations/notion/types';
 
 export async function GET(req: Request) {
   const access = await authorizeApiRequest(req, { allowGuest: true });
@@ -30,10 +36,36 @@ export async function GET(req: Request) {
       }
     }
 
+    let linkedProjects: Array<{
+      projectId: string;
+      projectName: string;
+      workspaceName: string | null;
+      campaignPageUrl: string | null;
+    }> = [];
+    if (!access.isGuest && isDatabaseConfigured()) {
+      const [accessible, syncMap] = await Promise.all([
+        listAccessibleCampaigns(access.actor).catch(() => []),
+        listProjectNotionSyncs().catch(() => ({} as Record<string, NotionProjectSyncRecord>)),
+      ]);
+      linkedProjects = accessible
+        .filter((item) => Boolean(syncMap[item.project.project_id]))
+        .map((item) => {
+          const sync = syncMap[item.project.project_id]!;
+          return {
+            projectId: item.project.project_id,
+            projectName:
+              item.project.structured_brief?.project.name || item.project.name || 'Untitled Project',
+            workspaceName: sync.workspaceName ?? null,
+            campaignPageUrl: sync.campaignPageUrl ?? null,
+          };
+        });
+    }
+
     return NextResponse.json({
       success: true,
       oauthConfigured: isConfigured,
       ...status,
+      linkedProjects,
       ...(accessiblePages ? { accessiblePages } : {}),
     });
   } catch (err) {
