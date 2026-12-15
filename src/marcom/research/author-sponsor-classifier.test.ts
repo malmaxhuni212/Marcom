@@ -231,8 +231,8 @@ test('classifies indie poets/authors vs corporate/foundation/publishing sponsors
   assert.equal(authorRes.needsUpdate, true);
 
   const pubTechRes = classifyAuthorOrSponsor(pubTechMentioningAuthors);
-  assert.equal(pubTechRes.category, 'publishing_organisations');
-  assert.equal(pubTechRes.targetId, PUBLISHING_ORGS_TARGET_ID);
+  assert.equal(pubTechRes.category, 'sponsors');
+  assert.equal(pubTechRes.targetId, SPONSORS_TARGET_ID);
   assert.equal(pubTechRes.entityKind, 'organisation');
   assert.equal(pubTechRes.confidence, 'high');
 
@@ -561,9 +561,10 @@ test('unseparated messy campaign re-classifies person prospects as Authors and p
 
   assert.equal(summary.authorsVsSponsors.targetsSeparated, false);
   assert.equal(summary.authorsVsSponsors.needsDatabaseSync, true);
-  assert.equal(summary.authorsVsSponsors.unsyncedProspectCount, 2);
+  assert.equal(summary.authorsVsSponsors.unsyncedProspectCount, 1);
   assert.equal(summary.authorsVsSponsors.authors.found, 1);
   assert.equal(summary.authorsVsSponsors.authors.emailsSent, 1);
-  assert.equal(summary.authorsVsSponsors.publishingOrganisations.found, 1);
-  assert.equal(summary.authorsVsSponsors.publishingOrganisations.rejected, 1);
+  assert.equal(summary.authorsVsSponsors.sponsors.found, 1);
+  assert.equal(summary.authorsVsSponsors.sponsors.rejected, 1);
+  assert.equal(summary.authorsVsSponsors.publishingOrganisations.found, 0);
 });
