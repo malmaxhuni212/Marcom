@@ -514,7 +514,7 @@ export async function updateCampaignConfiguration(
         and(
           eq(campaigns.workspaceId, actor.workspaceId),
           eq(campaigns.id, campaignId),
-          eq(campaigns.rowVersion, input.expectedRevision),
+          eq(campaigns.rowVersion, current.campaign.rowVersion),
         ),
       )
       .returning();

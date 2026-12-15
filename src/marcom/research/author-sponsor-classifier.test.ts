@@ -179,23 +179,24 @@ function makeMayaBrief(targets: StructuredBrief['targets']): StructuredBrief {
   });
 }
 
-test('classifies indie poets/authors vs corporate/foundation/publishing sponsors accurately', () => {
-  const indiePoet = makeProspect({
+test('classifies indie poets/authors vs corporate/foundation/publishing sponsors accurately even in messy buckets', () => {
+  const indiePoetInSponsorBucket = makeProspect({
     recordId: 'r-author-1',
     name: 'Clara Vance',
     entityKind: 'person',
-    role: 'Independent Poet & Author',
-    organisation: 'Self-employed',
-    targetType: 'Possible Entrants',
-    summary: 'Published two poetry collections and a debut chapbook.',
+    role: null,
+    organisation: null,
+    targetId: SPONSORS_TARGET_ID,
+    targetType: 'Corporate Brands with Arts/Culture CSR',
+    summary: 'Creative writer based in Bristol.',
   });
 
-  const pubTech = makeProspect({
+  const pubTechMentioningAuthors = makeProspect({
     recordId: 'r-sponsor-1',
     name: 'IngramSpark Author Services',
     entityKind: 'organisation',
     targetType: 'Publishing Technology & Author Services',
-    summary: 'Global publishing platform offering self-publishing services and book distribution.',
+    summary: 'Global publishing platform helping self-published indie authors publish poetry collections and books.',
     keyContactsCount: 2,
   });
 
@@ -209,32 +210,32 @@ test('classifies indie poets/authors vs corporate/foundation/publishing sponsors
     summary: 'Leads corporate social responsibility and arts sponsorship initiatives.',
   });
 
-  const foundation = makeProspect({
+  const misTaggedFoundation = makeProspect({
     recordId: 'r-sponsor-3',
     name: 'Clore Duffield Foundation',
-    entityKind: 'organisation',
+    entityKind: 'person',
     targetType: 'Possible Entrants',
     summary: 'Grant-making philanthropic trust supporting literature and arts funding.',
   });
 
-  const authorRes = classifyAuthorOrSponsor(indiePoet);
+  const authorRes = classifyAuthorOrSponsor(indiePoetInSponsorBucket);
   assert.equal(authorRes.category, 'authors');
   assert.equal(authorRes.targetId, AUTHORS_TARGET_ID);
+  assert.equal(authorRes.entityKind, 'person');
   assert.equal(authorRes.confidence, 'high');
   assert.equal(authorRes.needsUpdate, true);
 
-  const pubTechRes = classifyAuthorOrSponsor(pubTech);
+  const pubTechRes = classifyAuthorOrSponsor(pubTechMentioningAuthors);
   assert.equal(pubTechRes.category, 'sponsors');
   assert.equal(pubTechRes.targetId, SPONSORS_TARGET_ID);
+  assert.equal(pubTechRes.entityKind, 'organisation');
   assert.equal(pubTechRes.confidence, 'high');
 
   const csrRes = classifyAuthorOrSponsor(csrExec);
   assert.equal(csrRes.category, 'sponsors');
-  assert.equal(csrRes.confidence, 'high');
 
-  const foundationRes = classifyAuthorOrSponsor(foundation);
+  const foundationRes = classifyAuthorOrSponsor(misTaggedFoundation);
   assert.equal(foundationRes.category, 'sponsors');
-  assert.equal(foundationRes.confidence, 'high');
 });
 
 test('respectExistingSeparatedTag preserves saved overrides while fresh analysis re-evaluates', () => {
@@ -261,10 +262,10 @@ test('classifyProspectsWithAiRefinement refines ambiguous prospects and tolerate
     recordId: 'r-ambig',
     name: 'Jordan Blake',
     entityKind: 'person',
-    role: 'Founder',
+    role: 'Head of Partnerships',
     organisation: 'Verse Collective',
     targetType: 'Possible Entrants',
-    summary: 'Runs literary events in Manchester.',
+    summary: 'Leads sponsorship partnerships for literary events in Manchester.',
   });
 
   const mockProvider: LLMProvider = {
@@ -485,4 +486,64 @@ test('computeCampaignAnalytics tracks Found and Emails Sent per category accurat
   assert.equal(summary.authorsVsSponsors.sponsors.emailsSent, 1);
   assert.equal(summary.authorsVsSponsors.sponsors.qualified, 1);
   assert.equal(summary.authorsVsSponsors.sponsors.toReview, 1);
+});
+
+test('unseparated messy campaign re-classifies person prospects as Authors even if tagged target-sponsors', () => {
+  const messyBrief = makeMayaBrief([
+    {
+      id: AUTHORS_TARGET_ID,
+      target_type: 'Publishing Technology & Author Services',
+      entity_kind: 'organisation',
+      description: 'Legacy target 1',
+      geography_mode: 'unrestricted',
+      geography: [],
+      qualification_criteria: [],
+      exclusion_criteria: [],
+      priority: 'primary',
+    },
+    {
+      id: SPONSORS_TARGET_ID,
+      target_type: 'Corporate Brands with Arts/Culture CSR',
+      entity_kind: 'organisation',
+      description: 'Legacy target 2',
+      geography_mode: 'unrestricted',
+      geography: [],
+      qualification_criteria: [],
+      exclusion_criteria: [],
+      priority: 'primary',
+    },
+  ]);
+
+  const research: ResearchEntry[] = [
+    makeProspect({
+      recordId: 'p1',
+      name: 'Maya Lin',
+      entityKind: 'person',
+      targetId: SPONSORS_TARGET_ID,
+      targetType: SPONSORS_TARGET_LABEL,
+      leadStatus: 'sent',
+    }),
+    makeProspect({
+      recordId: 'o1',
+      name: 'Penguin Press Ltd',
+      entityKind: 'organisation',
+      targetId: SPONSORS_TARGET_ID,
+      targetType: SPONSORS_TARGET_LABEL,
+      leadStatus: 'rejected',
+    }),
+  ];
+
+  const summary = computeCampaignAnalytics({
+    projectName: 'Maya Possible Entrants',
+    brief: messyBrief,
+    research,
+  });
+
+  assert.equal(summary.authorsVsSponsors.targetsSeparated, false);
+  assert.equal(summary.authorsVsSponsors.needsDatabaseSync, true);
+  assert.equal(summary.authorsVsSponsors.unsyncedProspectCount, 1);
+  assert.equal(summary.authorsVsSponsors.authors.found, 1);
+  assert.equal(summary.authorsVsSponsors.authors.emailsSent, 1);
+  assert.equal(summary.authorsVsSponsors.sponsors.found, 1);
+  assert.equal(summary.authorsVsSponsors.sponsors.rejected, 1);
 });

@@ -26,6 +26,7 @@ export const SPONSORS_TARGET_LABEL = 'Sponsors';
 export interface ProspectCategoryClassification {
   recordId: string;
   name: string;
+  entityKind: 'person' | 'organisation' | 'unknown';
   category: MayaCategoryKey;
   targetId: typeof AUTHORS_TARGET_ID | typeof SPONSORS_TARGET_ID;
   targetType: typeof AUTHORS_TARGET_LABEL | typeof SPONSORS_TARGET_LABEL;
@@ -96,10 +97,10 @@ const AUTHOR_ROLE_PATTERN =
   /\b(poet|author|writer|novelist|essayist|playwright|memoirist|lyricist|storyteller|spoken[- ]word|creative writer|indie author|debut author|self[- ]published|fiction writer|non[- ]fiction writer|children'?s author|screenwriter)\b/i;
 
 const SPONSOR_ROLE_PATTERN =
-  /\b(sponsorship|sponsor|partnerships?|csr|corporate social responsibility|philanthrop|grant[- ]?mak|grants? officer|programme? officer|program director|foundation|trustee|brand director|brand manager|head of brand|marketing director|head of marketing|vp marketing|chief marketing|communications director|head of communications|head of outreach|business development|commercial director|commissioning editor|managing director|publisher|publishing house|literary agency|press director|fundraising|donor)\b/i;
+  /\b(sponsorship|sponsor|partnerships?|csr|corporate social responsibility|philanthrop|grant[- ]?mak|grants? officer|programme? officer|program director|foundation director|trustee|brand director|brand manager|head of brand|marketing director|head of marketing|vp marketing|chief marketing|communications director|head of communications|business development|commercial director|commissioning editor|managing director|publishing house|literary agency|press director|fundraising|donor|corporate partnerships|head of arts)\b/i;
 
 const ORG_NAME_PATTERN =
-  /\b(press|publishing|publishers?|books?|ltd|limited|llc|inc|plc|group|media|foundation|trust|charity|council|society|association|guild|network|collective|institute|university|college|academy|festival|awards?|magazine|journal|review|bookshop|bookstore|agency|studio|partners?|communications?|services?|technologies|tech|solutions|fund|pen|hub|centre|center|club|alliance|federation|board|house|imprint)\b/i;
+  /\b(press|publishing|publishers?|books?|ltd|limited|llc|inc|plc|group|media|foundation|trust|charity|council|society|association|guild|network|collective|institute|university|college|academy|festival|awards?|magazine|journal|review|bookshop|bookstore|agency|studio|partners?|communications?|services?|technologies|tech|solutions|fund|pen|hub|centre|center|club|alliance|federation|board|house|imprint|corporation|corp|holdings|bank|retail|brands?)\b/i;
 
 const AUTHOR_TEXT_PATTERN =
   /\b(published (?:a |several |multiple |over )?(?:book|books|novel|novels|poetry|poems|chapbook|collection|anthology|memoir|debut)|poetry collection|chapbook|debut collection|self[- ]published|indie author|indie poet|poet laureate|bestselling author|award[- ]winning poet|award[- ]winning author|writes? poetry|writes? fiction|creative writing|short stor(?:y|ies)|goodreads\.com\/author)\b/i;
@@ -174,19 +175,22 @@ export function classifyAuthorOrSponsor(
 ): ProspectCategoryClassification {
   const r = entry.record;
   const name = normalizeText(r.identity.name || entry.seed.name || 'Unnamed prospect');
-  const entityKind = r.identity.entity_kind ?? entry.seed.entity_kind ?? 'unknown';
+  const rawEntityKind = r.identity.entity_kind ?? entry.seed.entity_kind ?? 'unknown';
+  const entityKind: 'person' | 'organisation' | 'unknown' =
+    rawEntityKind === 'person' || rawEntityKind === 'organisation' ? rawEntityKind : 'unknown';
   const role = normalizeText(r.role || entry.seed.role);
   const org = normalizeText(r.organisation || entry.seed.organisation);
   const currentTargetId = r.brief_target_id || '';
   const currentTargetType = normalizeText(r.target_type);
 
   const isExactAuthorsTag =
-    currentTargetId === AUTHORS_TARGET_ID || currentTargetType.toLowerCase() === 'authors';
+    currentTargetId === AUTHORS_TARGET_ID && currentTargetType.toLowerCase() === 'authors';
   const isExactSponsorsTag =
-    currentTargetId === SPONSORS_TARGET_ID || currentTargetType.toLowerCase() === 'sponsors';
+    currentTargetId === SPONSORS_TARGET_ID && currentTargetType.toLowerCase() === 'sponsors';
 
-  // When displaying already-saved database analytics (after separation or manual override),
-  // trust persisted Authors / Sponsors assignments so manual & AI verdicts stay sticky.
+  // Only trust persisted Authors / Sponsors assignments AFTER the campaign brief targets
+  // have actually been separated into Authors & Sponsors (so manual overrides stay sticky
+  // while messy/unseparated projects are always analyzed fresh by person vs. organisation).
   if (options?.respectExistingSeparatedTag && (isExactAuthorsTag || isExactSponsorsTag)) {
     const isAuthor = isExactAuthorsTag;
     const category: MayaCategoryKey = isAuthor ? 'authors' : 'sponsors';
@@ -195,6 +199,7 @@ export function classifyAuthorOrSponsor(
     return {
       recordId: r.record_id,
       name,
+      entityKind,
       category,
       targetId,
       targetType,
@@ -203,8 +208,7 @@ export function classifyAuthorOrSponsor(
       signals: [`Database category: ${targetType}`],
       currentTargetId,
       currentTargetType: currentTargetType || targetType,
-      needsUpdate:
-        currentTargetId !== targetId || currentTargetType.toLowerCase() !== targetType.toLowerCase(),
+      needsUpdate: false,
       classifiedBy: 'deterministic',
     };
   }
@@ -234,67 +238,53 @@ export function classifyAuthorOrSponsor(
   const authorSignals: string[] = [];
   const sponsorSignals: string[] = [];
 
-  // 1. Source category hint (only when unambiguous — never bias mixed categories like "Authors & Sponsors")
-  if (!isExactAuthorsTag && !isExactSponsorsTag && currentTargetType) {
-    const cleanedForAuthor = currentTargetType.replace(/\bauthor\s+services\b/gi, '');
-    const targetMentionsAuthor = AUTHOR_TARGET_PATTERN.test(cleanedForAuthor);
-    const targetMentionsSponsor = SPONSOR_TARGET_PATTERN.test(currentTargetType);
-    if (targetMentionsAuthor && !targetMentionsSponsor) {
-      authorScore += 2.5;
-      authorSignals.push(`Source category "${currentTargetType}" targets authors/writers`);
-    } else if (targetMentionsSponsor && !targetMentionsAuthor) {
-      sponsorScore += 3.0;
-      sponsorSignals.push(`Source category "${currentTargetType}" targets sponsors/organisations`);
-    }
-  }
-
-  // 2. Entity kind (person vs organisation)
+  // 1. Primary signal: Entity kind (most Person prospects are Authors; most Organisation prospects are Sponsors).
+  // Legacy target category names (like "Corporate Brands..." or "Publishing Technology...") are intentionally
+  // IGNORED here because messy campaigns often have authors researched/imported inside sponsor-named buckets.
   if (entityKind === 'organisation') {
-    sponsorScore += 4.5;
-    sponsorSignals.push('Organisation entity (brand, press, foundation, or partner)');
+    sponsorScore += 6.0;
+    sponsorSignals.push('Organisation profile (brand, press, foundation, or partner)');
   } else if (entityKind === 'person') {
-    authorScore += 1.5;
+    authorScore += 5.0;
     authorSignals.push('Individual person profile');
   }
 
-  // 3. Name patterns (detect organisations even if entity_kind was left unknown/person)
+  // 2. Organisation name detection (catches companies/brands/foundations even if entity_kind was mis-tagged as person/unknown)
   if (ORG_NAME_PATTERN.test(name)) {
-    sponsorScore += 3.0;
-    sponsorSignals.push('Name indicates an organisation/brand/press');
+    sponsorScore += entityKind === 'organisation' ? 3.0 : 7.0;
+    sponsorSignals.push('Name indicates an organisation, brand, press, or foundation');
   }
 
-  // 4. Role analysis (strongest disambiguator for people!)
+  // 3. Role analysis (strongest disambiguator for individual persons)
   const hasAuthorRole = AUTHOR_ROLE_PATTERN.test(role);
   const hasSponsorRole = SPONSOR_ROLE_PATTERN.test(role);
   if (hasAuthorRole) {
-    authorScore += 5.0;
+    authorScore += 4.5;
     authorSignals.push(`Role identifies writer/poet ("${role}")`);
   }
   if (hasSponsorRole && !hasAuthorRole) {
-    sponsorScore += 4.0;
-    sponsorSignals.push(`Role indicates sponsorship/partnership/org lead ("${role}")`);
-  } else if (hasSponsorRole && hasAuthorRole) {
-    // e.g. "Author, Head of Outreach" — mild nudge toward author because they are a published author themselves
-    authorScore += 0.5;
+    sponsorScore += 6.5;
+    sponsorSignals.push(`Role indicates corporate sponsorship, CSR, or partnerships ("${role}")`);
   }
 
-  // 5. Bio / Summary / Work / Evidence text signals
-  if (AUTHOR_TEXT_PATTERN.test(`${bodyText} ${urlsText}`)) {
+  // 4. Bio / Summary / Work / Evidence text signals
+  // Only apply author text signals to non-organisations (publishing platforms & foundations often mention "self-published authors")
+  if (entityKind !== 'organisation' && AUTHOR_TEXT_PATTERN.test(`${bodyText} ${urlsText}`)) {
     authorScore += 3.0;
-    authorSignals.push('Evidence mentions published books, poetry, or writing work');
+    authorSignals.push('Profile mentions published books, poetry, or writing work');
   }
   if (SPONSOR_TEXT_PATTERN.test(bodyText)) {
-    sponsorScore += 3.5;
-    sponsorSignals.push('Evidence mentions sponsorship, CSR, grants, publishing services, or org partnership');
+    sponsorScore += entityKind === 'organisation' ? 2.5 : 2.0;
+    sponsorSignals.push('Profile mentions sponsorship, CSR, grants, or publishing services');
   }
 
-  // 6. Key contacts array (usually populated only for organisation prospects)
-  if ((r.key_contacts?.length ?? 0) > 0 && !hasAuthorRole) {
+  // 5. Key contacts array (organisations typically list internal contacts)
+  if ((r.key_contacts?.length ?? 0) > 0 && !hasAuthorRole && entityKind !== 'person') {
     sponsorScore += 2.0;
     sponsorSignals.push(`Lists ${r.key_contacts!.length} internal organisation key contact(s)`);
   }
 
-  // 7. Self-employed / personal author brand hints
+  // 6. Self-employed / personal author brand hints
   if (
     entityKind === 'person' &&
     org &&
@@ -302,6 +292,17 @@ export function classifyAuthorOrSponsor(
   ) {
     authorScore += 1.5;
     authorSignals.push('Independent/self-employed individual');
+  }
+
+  // 7. Unknown entity_kind tie-breaker: a clean human name without org words leans Author (low confidence -> AI verifies)
+  if (
+    entityKind === 'unknown' &&
+    authorScore === 0 &&
+    sponsorScore === 0 &&
+    /^[A-Z][a-z'’-]+(?:\s+[A-Z]\.?)?(?:\s+[A-Z][a-z'’-]+){1,2}$/.test(name)
+  ) {
+    authorScore += 1.5;
+    authorSignals.push('Individual name format');
   }
 
   // Final verdict & confidence
@@ -334,6 +335,7 @@ export function classifyAuthorOrSponsor(
   return {
     recordId: r.record_id,
     name,
+    entityKind,
     category,
     targetId,
     targetType,
@@ -357,7 +359,9 @@ export async function classifyProspectsWithAiRefinement(input: {
   llmProvider?: LLMProvider | null;
   refineAll?: boolean;
 }): Promise<ProspectCategoryClassification[]> {
-  const base = input.entries.map((entry) => classifyAuthorOrSponsor(entry));
+  const base = input.entries.map((entry) =>
+    classifyAuthorOrSponsor(entry, { respectExistingSeparatedTag: false }),
+  );
   if (!input.llmProvider || input.entries.length === 0) return base;
 
   const entryById = new Map(input.entries.map((e) => [e.record.record_id, e]));
@@ -378,10 +382,9 @@ export async function classifyProspectsWithAiRefinement(input: {
       return {
         index: idx,
         name: item.name,
-        entity_kind: r?.identity.entity_kind ?? 'unknown',
+        entity_kind: item.entityKind,
         role: r?.role ?? null,
         organisation: r?.organisation ?? null,
-        current_category: item.currentTargetType,
         summary: (r?.summary || r?.reason_for_relevance || '').slice(0, 220),
         work: (r?.work_and_projects ?? []).slice(0, 2).join('; ').slice(0, 160),
       };
@@ -391,8 +394,8 @@ export async function classifyProspectsWithAiRefinement(input: {
       const raw = await input.llmProvider.complete({
         system: [
           'You classify prospects for the Maya Poetry Book Awards into strictly one of two categories:',
-          '- "authors": Individual poets, writers, novelists, indie/self-published authors, debut authors, or creative writers who could enter their book/poetry into the competition.',
-          '- "sponsors": Organisations, corporate brands, philanthropic trusts/foundations, publishing services/tech companies, small/independent presses/publishers, literary charities, bookshops, media outlets, universities, or brand/partnership executives approached for sponsorship, funding, or promotion.',
+          '- "authors": Individual people (entity_kind: "person") who are poets, writers, novelists, indie/self-published authors, debut authors, literary creatives, or individual entrants. Most individual people in this dataset are "authors" UNLESS their role is explicitly corporate sponsorship, CSR, grants, foundation, or brand partnerships.',
+          '- "sponsors": Organisations (entity_kind: "organisation") — corporate brands, philanthropic trusts/foundations, publishing services/tech companies, presses/publishers, literary charities, bookshops, media outlets, universities — OR explicit corporate sponsorship/CSR/grants executives.',
           'Return JSON ONLY: {"items":[{"index":0,"category":"authors"|"sponsors","reason":"short 1-sentence reason"}]}',
         ].join('\n'),
         user: `Classify these ${compactPayload.length} prospects:\n${JSON.stringify(compactPayload)}`,
@@ -698,9 +701,12 @@ export function computeCampaignAnalytics(input: {
     }
   }
 
-  // Authors vs. Sponsors analysis (respecting already-saved Authors/Sponsors tags in PostgreSQL)
+  // Only trust existing Authors/Sponsors DB tags AFTER the campaign brief targets have actually
+  // been separated into Authors & Sponsors; on messy unseparated projects, always analyze fresh
+  // from each prospect's entity_kind (person vs organisation), role, name, and evidence.
+  const targetsSeparated = areTargetsSeparatedIntoAuthorsAndSponsors(brief);
   const classifications = research.map((entry) =>
-    classifyAuthorOrSponsor(entry, { respectExistingSeparatedTag: true }),
+    classifyAuthorOrSponsor(entry, { respectExistingSeparatedTag: targetsSeparated }),
   );
   const authorIds = new Set(
     classifications.filter((c) => c.category === 'authors').map((c) => c.recordId),
@@ -712,7 +718,7 @@ export function computeCampaignAnalytics(input: {
   const authorsMetrics = buildMetricsForEntries({
     id: AUTHORS_TARGET_ID,
     label: AUTHORS_TARGET_LABEL,
-    description: 'Independent poets, writers, and self-published authors (potential entrants)',
+    description: 'Individual poets, writers, and self-published authors (potential entrants)',
     entityKind: 'person',
     entries: research.filter((e) => authorIds.has(e.record.record_id)),
   });
@@ -720,12 +726,11 @@ export function computeCampaignAnalytics(input: {
   const sponsorsMetrics = buildMetricsForEntries({
     id: SPONSORS_TARGET_ID,
     label: SPONSORS_TARGET_LABEL,
-    description: 'Corporate brands, foundations, trusts, publishing services, presses & partners',
+    description: 'Organisations, corporate brands, foundations, trusts, presses & partners',
     entityKind: 'organisation',
     entries: research.filter((e) => sponsorIds.has(e.record.record_id)),
   });
 
-  const targetsSeparated = areTargetsSeparatedIntoAuthorsAndSponsors(brief);
   const unsyncedProspectCount = classifications.filter((c) => c.needsUpdate).length;
 
   return {

@@ -26,7 +26,17 @@ import {
 import { LEAD_STATUS_CONFIG, resolveLeadStatus } from '@/marcom/research/status';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
 
-type AuditFilter = 'all' | 'authors' | 'sponsors' | 'emails_sent' | 'needs_sync';
+type AuditFilter =
+  | 'all'
+  | 'authors'
+  | 'sponsors'
+  | 'sent'
+  | 'engaged'
+  | 'qualified'
+  | 'personalized'
+  | 'to_review'
+  | 'rejected'
+  | 'needs_sync';
 
 interface CategorizeApiResponse {
   success?: boolean;
@@ -38,6 +48,73 @@ interface CategorizeApiResponse {
   sponsorsCount?: number;
   authorsEmailsSent?: number;
   sponsorsEmailsSent?: number;
+}
+
+function pctOf(part: number, total: number): number {
+  if (total <= 0 || part <= 0) return 0;
+  return Math.round((part / total) * 100);
+}
+
+function StatusDistributionBar({
+  total,
+  sentOnly,
+  engaged,
+  qualified,
+  personalized,
+  toReview,
+  moreResearch,
+  rejected,
+}: {
+  total: number;
+  sentOnly: number;
+  engaged: number;
+  qualified: number;
+  personalized: number;
+  toReview: number;
+  moreResearch: number;
+  rejected: number;
+}) {
+  const segments = [
+    { key: 'qualified', label: 'Qualified', count: qualified, color: '#5BD69A' },
+    { key: 'engaged', label: 'Engaged', count: engaged, color: '#5ED3DF' },
+    { key: 'sent', label: 'Sent', count: sentOnly, color: '#9BE6EE' },
+    { key: 'personalized', label: 'Personalized', count: personalized, color: '#B1A6FF' },
+    { key: 'to_review', label: 'To review', count: toReview, color: '#F2C36B' },
+    { key: 'more_research', label: 'Needs deeper research', count: moreResearch, color: '#F2A46B' },
+    { key: 'rejected', label: 'Rejected', count: rejected, color: '#F28B82' },
+  ].filter((s) => s.count > 0);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-[#1F232B]">
+        {total > 0 &&
+          segments.map((seg) => (
+            <div
+              key={seg.key}
+              style={{ width: `${(seg.count / total) * 100}%`, backgroundColor: seg.color }}
+              className="h-full transition-all"
+              title={`${seg.label}: ${seg.count} (${pctOf(seg.count, total)}%)`}
+            />
+          ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[#A7ADB8]">
+        {segments.map((seg) => (
+          <span key={seg.key} className="inline-flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 rounded-full"
+              style={{ backgroundColor: seg.color }}
+            />
+            <span>
+              {seg.label}: <strong className="text-[#F1F2F4]">{seg.count}</strong> (
+              {pctOf(seg.count, total)}%)
+            </span>
+          </span>
+        ))}
+        {total === 0 && <span>No leads in this project yet.</span>}
+      </div>
+    </div>
+  );
 }
 
 function CategorySplitCard({
@@ -55,14 +132,8 @@ function CategorySplitCard({
   badgeFg: string;
   badgeLabel: string;
 }) {
-  const sharePct =
-    totalCampaignFound > 0 ? Math.round((metrics.found / totalCampaignFound) * 100) : 0;
-  const sentBarPct =
-    metrics.found > 0 ? Math.min(100, Math.round((metrics.emailsSent / metrics.found) * 100)) : 0;
-  const personalizedBarPct =
-    metrics.found > 0
-      ? Math.min(100 - sentBarPct, Math.round((metrics.personalized / metrics.found) * 100))
-      : 0;
+  const sharePct = pctOf(metrics.found, totalCampaignFound);
+  const waitingTotal = metrics.toReview + metrics.moreResearch;
 
   return (
     <div className={`${inset} flex flex-col gap-4 p-5`}>
@@ -76,14 +147,14 @@ function CategorySplitCard({
           </div>
           <p className="m-0 text-xs text-[#8A909C]">{metrics.description}</p>
         </div>
-        <span className="text-xs font-medium text-[#A7ADB8]">{sharePct}% of campaign</span>
+        <span className="text-xs font-medium text-[#A7ADB8]">{sharePct}% of project</span>
       </div>
 
       {/* Hero metrics: Found vs. Emails Sent with MARCOM */}
       <div className="grid grid-cols-2 gap-3">
         <div className="flex flex-col gap-0.5 rounded-xl border border-[#22262E] bg-[#0E1014] px-4 py-3">
           <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#8A909C]">
-            Prospects Found
+            Found
           </span>
           <span className="text-[28px] font-semibold leading-tight text-[#F1F2F4]">
             {metrics.found}
@@ -95,70 +166,68 @@ function CategorySplitCard({
 
         <div className="flex flex-col gap-0.5 rounded-xl border border-[#22262E] bg-[#0E1014] px-4 py-3">
           <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#8A909C]">
-            Emails Sent (MARCOM)
+            Sent (MARCOM)
           </span>
-          <span
-            className="text-[28px] font-semibold leading-tight"
-            style={{ color: accentColor }}
-          >
+          <span className="text-[28px] font-semibold leading-tight" style={{ color: accentColor }}>
             {metrics.emailsSent}
           </span>
           <span className="text-[11.5px] text-[#8A909C]">
-            {metrics.sendRatePct}% of {metrics.label.toLowerCase()} reached
+            {metrics.sendRatePct}% of {metrics.label.toLowerCase()} emailed
           </span>
         </div>
       </div>
 
-      {/* Stacked outreach funnel progress bar */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-[11.5px] text-[#A7ADB8]">
-          <span>Outreach progress</span>
-          <span>
-            {metrics.emailsSent} sent · {metrics.personalized} personalized ·{' '}
-            {metrics.toReview + metrics.moreResearch} to review
+      {/* Exact breakdown of where every single lead in this category sits */}
+      <div className="grid grid-cols-3 gap-2">
+        <div className="flex flex-col rounded-xl border border-[#235360]/60 bg-[#12313A]/40 px-3 py-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#9BE6EE]">
+            Sent
           </span>
+          <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.sentOnly}</span>
         </div>
-        <div className="flex h-2 w-full overflow-hidden rounded-full bg-[#1F232B]">
-          {sentBarPct > 0 && (
-            <div
-              style={{ width: `${sentBarPct}%`, background: accentColor }}
-              className="h-full transition-all"
-              title={`Emails sent: ${metrics.emailsSent}`}
-            />
-          )}
-          {personalizedBarPct > 0 && (
-            <div
-              style={{ width: `${personalizedBarPct}%`, background: '#B1A6FF' }}
-              className="h-full opacity-80 transition-all"
-              title={`Personalized (ready to send): ${metrics.personalized}`}
-            />
-          )}
+        <div className="flex flex-col rounded-xl border border-[#235D67]/60 bg-[#13383F]/40 px-3 py-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#5ED3DF]">
+            Engaged
+          </span>
+          <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.engaged}</span>
+        </div>
+        <div className="flex flex-col rounded-xl border border-[#1A5A3B]/60 bg-[#0F3523]/40 px-3 py-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#5BD69A]">
+            Qualified
+          </span>
+          <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.qualified}</span>
+        </div>
+        <div className="flex flex-col rounded-xl border border-[#3B3577]/60 bg-[#1F1C33]/40 px-3 py-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#B1A6FF]">
+            Personalized
+          </span>
+          <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.personalized}</span>
+        </div>
+        <div className="flex flex-col rounded-xl border border-[#57461F]/60 bg-[#3A2F17]/40 px-3 py-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#F2C36B]">
+            To Review
+          </span>
+          <span className="text-lg font-semibold text-[#F1F2F4]">{waitingTotal}</span>
+        </div>
+        <div className="flex flex-col rounded-xl border border-[#4D2420]/60 bg-[#2A1715]/50 px-3 py-2">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-[#F7B1AA]">
+            Rejected
+          </span>
+          <span className="text-lg font-semibold text-[#F1F2F4]">{metrics.rejected}</span>
         </div>
       </div>
 
-      {/* Granular stage pills */}
-      <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
-        <Pill bg="#12313A" fg="#9BE6EE">
-          Sent: {metrics.sentOnly}
-        </Pill>
-        <Pill bg="#13383F" fg="#5ED3DF">
-          Engaged: {metrics.engaged}
-        </Pill>
-        <Pill bg="#0F3523" fg="#5BD69A">
-          Qualified: {metrics.qualified}
-        </Pill>
-        <Pill bg="#1F1C33" fg="#B1A6FF">
-          Personalized: {metrics.personalized}
-        </Pill>
-        <Pill bg="#3A2F17" fg="#F2C36B">
-          To review: {metrics.toReview + metrics.moreResearch}
-        </Pill>
-        {metrics.rejected > 0 && (
-          <Pill bg="#2A1715" fg="#F7B1AA">
-            Rejected: {metrics.rejected}
-          </Pill>
-        )}
-      </div>
+      {/* Visual distribution across all statuses */}
+      <StatusDistributionBar
+        total={metrics.found}
+        sentOnly={metrics.sentOnly}
+        engaged={metrics.engaged}
+        qualified={metrics.qualified}
+        personalized={metrics.personalized}
+        toReview={metrics.toReview}
+        moreResearch={metrics.moreResearch}
+        rejected={metrics.rejected}
+      />
     </div>
   );
 }
@@ -214,13 +283,20 @@ function AnalyticsBody() {
 
       if (auditFilter === 'authors' && item.category !== 'authors') return false;
       if (auditFilter === 'sponsors' && item.category !== 'sponsors') return false;
-      if (auditFilter === 'emails_sent' && !isEmailSentStatus(status)) return false;
+      if (auditFilter === 'sent' && !isEmailSentStatus(status)) return false;
+      if (auditFilter === 'engaged' && status !== 'engaged') return false;
+      if (auditFilter === 'qualified' && status !== 'qualified') return false;
+      if (auditFilter === 'personalized' && status !== 'personalized') return false;
+      if (auditFilter === 'to_review' && status !== 'to_review' && status !== 'more_research')
+        return false;
+      if (auditFilter === 'rejected' && status !== 'rejected') return false;
       if (auditFilter === 'needs_sync' && !item.needsUpdate) return false;
 
       if (q) {
         const role = (entry?.record.role || entry?.seed.role || '').toLowerCase();
         const org = (entry?.record.organisation || entry?.seed.organisation || '').toLowerCase();
-        const haystack = `${item.name} ${role} ${org} ${item.currentTargetType} ${item.reason}`.toLowerCase();
+        const haystack =
+          `${item.name} ${item.entityKind} ${role} ${org} ${item.currentTargetType} ${item.reason}`.toLowerCase();
         if (!haystack.includes(q)) return false;
       }
       return true;
@@ -235,6 +311,7 @@ function AnalyticsBody() {
   const split = analytics.authorsVsSponsors;
   const canPersistSplit = capabilities.canEdit && !isGuest;
   const showSplitSection = split.isApplicable || forceShowSplit;
+  const totalWaiting = analytics.totalToReview + analytics.totalMoreResearch;
 
   async function handleSeparateAndAnalyze(useAiForAll: boolean) {
     if (!canPersistSplit || syncing || reanalyzingAll) return;
@@ -263,7 +340,7 @@ function AnalyticsBody() {
 
       await reload();
       setSyncNotice(
-        `Saved to MARCOM database: ${data.authorsCount ?? split.authors.found} Authors (${data.authorsEmailsSent ?? split.authors.emailsSent} emails sent) and ${data.sponsorsCount ?? split.sponsors.found} Sponsors (${data.sponsorsEmailsSent ?? split.sponsors.emailsSent} emails sent). Updated ${data.updatedProspects ?? 0} prospect record${data.updatedProspects === 1 ? '' : 's'}.`,
+        `Saved to MARCOM database: ${data.authorsCount ?? split.authors.found} Authors (${data.authorsEmailsSent ?? split.authors.emailsSent} sent) and ${data.sponsorsCount ?? split.sponsors.found} Sponsors (${data.sponsorsEmailsSent ?? split.sponsors.emailsSent} sent). Updated ${data.updatedProspects ?? 0} prospect record${data.updatedProspects === 1 ? '' : 's'}.`,
       );
     } catch (error) {
       setSyncError(
@@ -315,18 +392,18 @@ function AnalyticsBody() {
         <div className="flex flex-col gap-1">
           <h1 className={`${serif} m-0 text-[32px]`}>Analytics</h1>
           <p className="m-0 text-sm text-[#A7ADB8]">
-            Prospect discovery, category breakdown, and MARCOM email outreach tracking for {title}.
+            Exact status of every lead found, sent, engaged, qualified, and rejected for {title}.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Pill bg="#12313A" fg="#5ED3DF">
             <Icon name="send" size={12} />
-            {analytics.totalEmailsSent} emails sent ({analytics.sendRatePct}%)
+            {analytics.totalEmailsSent} sent with MARCOM ({analytics.sendRatePct}%)
           </Pill>
           {analytics.totalEmailsSent > 0 && (
             <Pill bg="#0F3523" fg="#5BD69A">
-              {analytics.responseRatePct}% replied / qualified
+              {analytics.responseRatePct}% engaged / qualified
             </Pill>
           )}
           {!showSplitSection && bundle.research.length > 0 && (
@@ -336,84 +413,125 @@ function AnalyticsBody() {
               className={`${btnSecondary} h-8 px-3 text-xs`}
             >
               <Icon name="users" size={13} />
-              Analyze Authors vs. Sponsors
+              Split Authors vs. Sponsors
             </button>
           )}
         </div>
       </header>
 
-      {/* Top KPI Cards */}
-      <section className="grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3">
-        <div className={`${card} flex flex-col gap-1 p-5`}>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8A909C]">
-            Prospects Found
-          </span>
-          <span className="text-[30px] font-semibold text-[#F1F2F4]">{analytics.totalFound}</span>
-          <span className="text-xs text-[#A7ADB8]">
-            {analytics.totalWithEmail} with email · {analytics.totalVerified} verified
-          </span>
+      {/* Project-wide Lead Status Overview — Every Single Lead Accounted For */}
+      <section className={`${card} flex flex-col gap-5 p-6`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <Eyebrow color="#A7ADB8">Project Pipeline · Every Single Lead</Eyebrow>
+            <h2 className="m-0 text-base font-semibold text-[#F1F2F4]">
+              Where all {plural(analytics.totalFound, 'lead')} are right now
+            </h2>
+          </div>
+          {showSplitSection && (
+            <span className="text-xs text-[#A7ADB8]">
+              <strong className="text-[#9BE6EE]">{split.authors.found} Authors</strong> ·{' '}
+              <strong className="text-[#8EE6B6]">{split.sponsors.found} Sponsors</strong>
+            </span>
+          )}
         </div>
 
-        <div className={`${card} flex flex-col gap-1 border-[#235360] bg-[#131D22] p-5`}>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#9BE6EE]">
-            Emails Sent (MARCOM)
-          </span>
-          <span className="text-[30px] font-semibold text-[#5ED3DF]">
-            {analytics.totalEmailsSent}
-          </span>
-          <span className="text-xs text-[#A7ADB8]">
-            {analytics.totalSentOnly} sent · {analytics.totalEngaged} engaged ·{' '}
-            {analytics.totalQualified} qualified
-          </span>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(145px,1fr))] gap-3">
+          <div className={`${inset} flex flex-col gap-0.5 p-4`}>
+            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#8A909C]">
+              Total Found
+            </span>
+            <span className="text-[28px] font-semibold text-[#F1F2F4]">{analytics.totalFound}</span>
+            <span className="text-[11.5px] text-[#8A909C]">
+              {analytics.totalWithEmail} with email
+            </span>
+          </div>
+
+          <div className="flex flex-col gap-0.5 rounded-2xl border border-[#235360] bg-[#131D22] p-4">
+            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#9BE6EE]">
+              Sent (MARCOM)
+            </span>
+            <span className="text-[28px] font-semibold text-[#5ED3DF]">
+              {analytics.totalEmailsSent}
+            </span>
+            <span className="text-[11.5px] text-[#8A909C]">
+              {analytics.totalSentOnly} awaiting reply
+            </span>
+          </div>
+
+          <div className={`${inset} flex flex-col gap-0.5 p-4`}>
+            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#5ED3DF]">
+              Engaged
+            </span>
+            <span className="text-[28px] font-semibold text-[#5ED3DF]">
+              {analytics.totalEngaged}
+            </span>
+            <span className="text-[11.5px] text-[#8A909C]">Replied to outreach</span>
+          </div>
+
+          <div className={`${inset} flex flex-col gap-0.5 p-4`}>
+            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#5BD69A]">
+              Qualified
+            </span>
+            <span className="text-[28px] font-semibold text-[#5BD69A]">
+              {analytics.totalQualified}
+            </span>
+            <span className="text-[11.5px] text-[#8A909C]">Progressed / active</span>
+          </div>
+
+          <div className={`${inset} flex flex-col gap-0.5 p-4`}>
+            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#B1A6FF]">
+              Personalized
+            </span>
+            <span className="text-[28px] font-semibold text-[#B1A6FF]">
+              {analytics.totalPersonalized}
+            </span>
+            <span className="text-[11.5px] text-[#8A909C]">Ready to send</span>
+          </div>
+
+          <div className={`${inset} flex flex-col gap-0.5 p-4`}>
+            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#F2C36B]">
+              To Review
+            </span>
+            <span className="text-[28px] font-semibold text-[#F2C36B]">{totalWaiting}</span>
+            <span className="text-[11.5px] text-[#8A909C]">
+              {analytics.totalMoreResearch > 0
+                ? `${analytics.totalMoreResearch} deeper research`
+                : 'Awaiting triage'}
+            </span>
+          </div>
+
+          <div className={`${inset} flex flex-col gap-0.5 p-4`}>
+            <span className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[#F7B1AA]">
+              Rejected
+            </span>
+            <span className="text-[28px] font-semibold text-[#F7B1AA]">
+              {analytics.totalRejected}
+            </span>
+            <span className="text-[11.5px] text-[#8A909C]">
+              {pctOf(analytics.totalRejected, analytics.totalFound)}% of found
+            </span>
+          </div>
         </div>
 
-        <div className={`${card} flex flex-col gap-1 p-5`}>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8A909C]">
-            Personalized (Ready)
-          </span>
-          <span className="text-[30px] font-semibold text-[#B1A6FF]">
-            {analytics.totalPersonalized}
-          </span>
-          <span className="text-xs text-[#A7ADB8]">
-            {analytics.totalDraftsReady} drafts written in MARCOM
-          </span>
-        </div>
-
-        <div className={`${card} flex flex-col gap-1 p-5`}>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8A909C]">
-            Waiting for Review
-          </span>
-          <span className="text-[30px] font-semibold text-[#F2C36B]">
-            {analytics.totalToReview + analytics.totalMoreResearch}
-          </span>
-          <span className="text-xs text-[#A7ADB8]">
-            {analytics.totalMoreResearch > 0
-              ? `${analytics.totalToReview} to review · ${analytics.totalMoreResearch} more research`
-              : `${analytics.totalRejected} rejected`}
-          </span>
-        </div>
-
-        <div className={`${card} flex flex-col gap-1 p-5`}>
-          <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8A909C]">
-            Engaged &amp; Qualified
-          </span>
-          <span className="text-[30px] font-semibold text-[#5BD69A]">
-            {analytics.totalEngaged + analytics.totalQualified}
-          </span>
-          <span className="text-xs text-[#A7ADB8]">
-            {analytics.totalEmailsSent > 0
-              ? `${analytics.responseRatePct}% of emailed prospects`
-              : 'Replies tracked automatically'}
-          </span>
-        </div>
+        <StatusDistributionBar
+          total={analytics.totalFound}
+          sentOnly={analytics.totalSentOnly}
+          engaged={analytics.totalEngaged}
+          qualified={analytics.totalQualified}
+          personalized={analytics.totalPersonalized}
+          toReview={analytics.totalToReview}
+          moreResearch={analytics.totalMoreResearch}
+          rejected={analytics.totalRejected}
+        />
       </section>
 
-      {/* Dedicated Authors vs. Sponsors Section */}
+      {/* Dedicated Authors vs. Sponsors Breakdown */}
       {showSplitSection && (
         <section className={`${card} flex flex-col gap-5 p-6`}>
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="flex flex-col gap-1">
-              <Eyebrow color="#5ED3DF">Category Split · Authors vs. Sponsors</Eyebrow>
+              <Eyebrow color="#5ED3DF">Authors vs. Sponsors</Eyebrow>
               <div className="flex flex-wrap items-center gap-2.5">
                 <h2 className="m-0 text-lg font-semibold text-[#F1F2F4]">
                   Authors &amp; Sponsors Breakdown
@@ -421,9 +539,9 @@ function AnalyticsBody() {
                 {split.needsDatabaseSync ? (
                   <Pill bg="#3A2F17" fg="#F2C36B">
                     <Icon name="warning" size={12} />
-                    {!split.targetsSeparated
-                      ? `Preview · ${split.unsyncedProspectCount} prospects ready to separate in DB`
-                      : `${split.unsyncedProspectCount} unsynced prospect${split.unsyncedProspectCount === 1 ? '' : 's'}`}
+                    {split.unsyncedProspectCount > 0
+                      ? `${split.unsyncedProspectCount} prospect${split.unsyncedProspectCount === 1 ? '' : 's'} ready to update in DB`
+                      : 'Brief categories ready to separate into Authors & Sponsors'}
                   </Pill>
                 ) : (
                   <Pill bg="#0F3523" fg="#5BD69A">
@@ -433,10 +551,9 @@ function AnalyticsBody() {
                 )}
               </div>
               <p className="m-0 max-w-2xl text-xs text-[#A7ADB8]">
-                Every prospect in {title} is classified into either <strong>Authors</strong>{' '}
-                (individual poets &amp; writers) or <strong>Sponsors</strong> (corporate brands,
-                foundations, trusts, publishing services, presses &amp; partners), showing exact
-                prospects found and emails sent with MARCOM.
+                Individual people default to <strong>Authors</strong> (unless explicitly corporate
+                sponsorship/CSR/grants executives) and organisations default to{' '}
+                <strong>Sponsors</strong>, ignoring legacy mixed target buckets.
               </p>
             </div>
 
@@ -452,7 +569,7 @@ function AnalyticsBody() {
                     {syncing ? (
                       <>
                         <Icon name="spinner" size={14} />
-                        Analyzing &amp; updating database…
+                        Analyzing &amp; saving to database…
                       </>
                     ) : (
                       <>
@@ -519,7 +636,7 @@ function AnalyticsBody() {
             />
           </div>
 
-          {/* Expandable Prospect Classification Audit Table */}
+          {/* Expandable Prospect Classification Audit & Lead Locator Table */}
           {split.classifications.length > 0 && (
             <div className="flex flex-col gap-3 border-t border-[#22262E] pt-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -530,8 +647,8 @@ function AnalyticsBody() {
                 >
                   <Icon name={showAuditTable ? 'chevronDown' : 'chevronRight'} size={14} />
                   <span>
-                    Inspect &amp; verify all {plural(split.classifications.length, 'prospect')}{' '}
-                    (Author vs. Sponsor classification)
+                    Inspect every lead ({plural(split.classifications.length, 'prospect')} · Author
+                    vs. Sponsor &amp; current status)
                   </span>
                 </button>
 
@@ -541,7 +658,7 @@ function AnalyticsBody() {
                     onClick={() => setShowAuditTable(true)}
                     className={`${btnSecondary} h-8 px-3 text-xs`}
                   >
-                    Review prospect list
+                    View all leads
                   </button>
                 )}
               </div>
@@ -555,7 +672,12 @@ function AnalyticsBody() {
                           { id: 'all', label: `All (${split.classifications.length})` },
                           { id: 'authors', label: `Authors (${split.authors.found})` },
                           { id: 'sponsors', label: `Sponsors (${split.sponsors.found})` },
-                          { id: 'emails_sent', label: `Emails sent (${analytics.totalEmailsSent})` },
+                          { id: 'sent', label: `Sent (${analytics.totalEmailsSent})` },
+                          { id: 'engaged', label: `Engaged (${analytics.totalEngaged})` },
+                          { id: 'qualified', label: `Qualified (${analytics.totalQualified})` },
+                          { id: 'personalized', label: `Personalized (${analytics.totalPersonalized})` },
+                          { id: 'to_review', label: `To review (${totalWaiting})` },
+                          { id: 'rejected', label: `Rejected (${analytics.totalRejected})` },
                           ...(split.unsyncedProspectCount > 0
                             ? [
                                 {
@@ -600,7 +722,7 @@ function AnalyticsBody() {
                           setAuditSearch(e.target.value);
                           setVisibleRows(30);
                         }}
-                        placeholder="Filter prospects…"
+                        placeholder="Filter leads…"
                         className={`${inputClass} py-1.5 pl-8 text-xs`}
                       />
                     </div>
@@ -608,7 +730,7 @@ function AnalyticsBody() {
 
                   {filteredClassifications.length === 0 ? (
                     <div className="rounded-xl border border-[#22262E] bg-[#0E1014] px-4 py-6 text-center text-xs text-[#8A909C]">
-                      No prospects match this filter.
+                      No leads match this filter.
                     </div>
                   ) : (
                     <div className="flex flex-col divide-y divide-[#1E222A] overflow-hidden rounded-xl border border-[#22262E] bg-[#0E1014]">
@@ -638,6 +760,9 @@ function AnalyticsBody() {
                                 >
                                   {item.targetType}
                                 </Pill>
+                                <span className="rounded-md border border-[#2A2F39] bg-[#161920] px-1.5 py-0.5 text-[10.5px] capitalize text-[#A7ADB8]">
+                                  {item.entityKind}
+                                </span>
                                 <Pill bg={statusCfg.bg} fg={statusCfg.fg}>
                                   {statusCfg.shortLabel}
                                 </Pill>
@@ -647,7 +772,9 @@ function AnalyticsBody() {
                                   </span>
                                 )}
                               </div>
-                              {roleOrg && <span className="text-[11.5px] text-[#A7ADB8]">{roleOrg}</span>}
+                              {roleOrg && (
+                                <span className="text-[11.5px] text-[#A7ADB8]">{roleOrg}</span>
+                              )}
                               <span className="text-[11px] text-[#7D8491]">{item.reason}</span>
                             </div>
 
@@ -688,101 +815,6 @@ function AnalyticsBody() {
               )}
             </div>
           )}
-        </section>
-      )}
-
-      {/* Breakdown by Target Audience (All Campaigns) */}
-      {analytics.targetCategories.length > 0 && (
-        <section className={`${card} flex flex-col gap-4 p-6`}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-col gap-0.5">
-              <h2 className="m-0 text-base font-semibold text-[#F1F2F4]">
-                Breakdown by target category
-              </h2>
-              <p className="m-0 text-xs text-[#8A909C]">
-                Prospects found and MARCOM emails sent per active category in PostgreSQL.
-              </p>
-            </div>
-            <span className="text-xs text-[#8A909C]">
-              {plural(analytics.targetCategories.length, 'category', 'categories')}
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-3">
-            {analytics.targetCategories.map((cat) => (
-              <div
-                key={cat.id}
-                className="flex flex-col gap-3 rounded-xl border border-[#22262E] bg-[#0E1014] px-4 py-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex max-w-xl flex-col gap-0.5">
-                    <span className="text-sm font-semibold text-[#F1F2F4]">{cat.label}</span>
-                    {cat.description && (
-                      <span className="text-xs text-[#8A909C]">{cat.description}</span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-4 text-xs">
-                    <div className="flex flex-col items-end">
-                      <span className="text-[10.5px] uppercase tracking-[0.08em] text-[#7D8491]">
-                        Found
-                      </span>
-                      <span className="text-base font-semibold text-[#F1F2F4]">{cat.found}</span>
-                    </div>
-
-                    <div className="flex flex-col items-end">
-                      <span className="text-[10.5px] uppercase tracking-[0.08em] text-[#7D8491]">
-                        Emails Sent
-                      </span>
-                      <span className="text-base font-semibold text-[#5ED3DF]">
-                        {cat.emailsSent}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col items-end">
-                      <span className="text-[10.5px] uppercase tracking-[0.08em] text-[#7D8491]">
-                        Personalized
-                      </span>
-                      <span className="text-base font-semibold text-[#B1A6FF]">
-                        {cat.personalized}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col items-end">
-                      <span className="text-[10.5px] uppercase tracking-[0.08em] text-[#7D8491]">
-                        Engaged / Qualified
-                      </span>
-                      <span className="text-base font-semibold text-[#5BD69A]">
-                        {cat.engaged + cat.qualified}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-col items-end">
-                      <span className="text-[10.5px] uppercase tracking-[0.08em] text-[#7D8491]">
-                        To Review
-                      </span>
-                      <span className="text-base font-semibold text-[#F2C36B]">
-                        {cat.toReview + cat.moreResearch}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Progress bar */}
-                <div className="flex items-center gap-3">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#1F232B]">
-                    <div
-                      style={{ width: `${cat.sendRatePct}%` }}
-                      className="h-full rounded-full bg-[#5ED3DF] transition-all"
-                    />
-                  </div>
-                  <span className="w-28 text-right text-[11.5px] text-[#A7ADB8]">
-                    {cat.sendRatePct}% sent · {cat.withEmail} emails
-                  </span>
-                </div>
-              </div>
-            ))}
-          </div>
         </section>
       )}
     </PageFrame>
