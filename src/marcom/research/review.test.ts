@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ResearchEntry, ReviewStatus } from '../schemas/research-record';
 import { evidenceCoverage, reviewStatus, summarizeResearch } from './review';
+import { resolveLeadStatus } from './status';
 
 function makeEntry(status?: ReviewStatus, duplicate = false): ResearchEntry {
   return {
@@ -75,6 +76,15 @@ test('research summary counts review states and duplicate flags', () => {
       possible_duplicates: 1,
     },
   );
+});
+
+test('resolveLeadStatus promotes shortlisted leads with pre-personalization lead_status into personalized', () => {
+  const stalePersonalized: ResearchEntry = {
+    ...makeEntry('shortlisted'),
+    lead_status: 'to_review',
+    relationship_status: null,
+  };
+  assert.equal(resolveLeadStatus(stalePersonalized), 'personalized');
 });
 
 

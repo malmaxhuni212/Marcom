@@ -232,6 +232,20 @@ function AnalyticsContent() {
   return <AnalyticsBody key={bundle.projectId} />;
 }
 
+const DYNAMIC_CATEGORY_PALETTE = [
+  { accent: '#5ED3DF', bg: '#12313A', fg: '#9BE6EE' },
+  { accent: '#5BD69A', bg: '#0F3523', fg: '#8EE6B6' },
+  { accent: '#B1A6FF', bg: '#211E3A', fg: '#CFC8FF' },
+  { accent: '#F2C36B', bg: '#3A2F17', fg: '#F7D58E' },
+  { accent: '#F28B82', bg: '#2A1715', fg: '#F7B1AA' },
+] as const;
+
+function entityBadgeLabel(entityKind: CategoryMetrics['entityKind']): string {
+  if (entityKind === 'person') return 'People';
+  if (entityKind === 'organisation') return 'Organisations';
+  return 'Mixed';
+}
+
 function AnalyticsBody() {
   const { bundle, activeProject, reload, capabilities, isGuest } = useWorkspace();
   const [syncing, setSyncing] = useState(false);
@@ -239,10 +253,10 @@ function AnalyticsBody() {
   const [overridingId, setOverridingId] = useState<string | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
-  const [forceShowSplit, setForceShowSplit] = useState(false);
   const [showInboxSyncDialog, setShowInboxSyncDialog] = useState(false);
   const [showAuditTable, setShowAuditTable] = useState(false);
   const [auditFilter, setAuditFilter] = useState<AuditFilter>('all');
+  const [genericAuditFilter, setGenericAuditFilter] = useState<string>('all');
   const [auditSearch, setAuditSearch] = useState('');
   const [visibleRows, setVisibleRows] = useState(30);
 
@@ -307,6 +321,38 @@ function AnalyticsBody() {
     });
   }, [analytics, auditFilter, auditSearch, entryById]);
 
+  const filteredGenericAssignments = useMemo(() => {
+    if (!analytics) return [];
+    const q = auditSearch.trim().toLowerCase();
+    return analytics.targetCategoryAssignments.filter((item) => {
+      const entry = entryById.get(item.recordId);
+      const status = entry ? resolveLeadStatus(entry) : 'to_review';
+
+      if (genericAuditFilter === 'sent') {
+        if (!isEmailSentStatus(status)) return false;
+      } else if (genericAuditFilter === 'engaged') {
+        if (status !== 'engaged') return false;
+      } else if (genericAuditFilter === 'qualified') {
+        if (status !== 'qualified') return false;
+      } else if (genericAuditFilter === 'to_review') {
+        if (status !== 'to_review' && status !== 'more_research' && status !== 'personalized') {
+          return false;
+        }
+      } else if (genericAuditFilter === 'rejected') {
+        if (status !== 'rejected') return false;
+      } else if (genericAuditFilter.startsWith('cat:')) {
+        const catId = genericAuditFilter.slice(4);
+        if (item.categoryId !== catId) return false;
+      }
+
+      if (q) {
+        const haystack = `${item.name} ${item.entityKind} ${item.role ?? ''} ${item.organisation ?? ''} ${item.categoryLabel}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [analytics, genericAuditFilter, auditSearch, entryById]);
+
   if (!bundle || !analytics) return null;
 
   const { project } = bundle;
@@ -314,7 +360,7 @@ function AnalyticsBody() {
   const title = brief?.project.name || project.name || activeProject?.name || 'Active campaign';
   const split = analytics.authorsVsSponsors;
   const canPersistSplit = capabilities.canEdit && !isGuest;
-  const showSplitSection = split.isApplicable || forceShowSplit;
+  const showSplitSection = split.isApplicable;
   const totalToReviewUnsent = analytics.totalToReview + analytics.totalPersonalized;
   const totalWaiting = totalToReviewUnsent + analytics.totalMoreResearch;
 
@@ -428,16 +474,6 @@ function AnalyticsBody() {
               Match Inbox Replies → Engaged
             </button>
           )}
-          {!showSplitSection && bundle.research.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setForceShowSplit(true)}
-              className={`${btnSecondary} h-8 px-3 text-xs`}
-            >
-              <Icon name="users" size={13} />
-              Split Authors vs. Sponsors
-            </button>
-          )}
         </div>
       </header>
 
@@ -457,7 +493,7 @@ function AnalyticsBody() {
               Where all {plural(analytics.totalFound, 'lead')} are right now
             </h2>
           </div>
-          {showSplitSection && (
+          {showSplitSection ? (
             <span className="text-xs text-[#A7ADB8]">
               <strong className="text-[#9BE6EE]">{split.authors.found} Authors</strong> ·{' '}
               <strong className="text-[#8EE6B6]">{split.sponsors.found} Sponsors</strong> ·{' '}
@@ -465,6 +501,23 @@ function AnalyticsBody() {
                 {split.publishingOrganisations.found} Publishing Orgs
               </strong>
             </span>
+          ) : (
+            analytics.targetCategories.length > 0 && (
+              <span className="text-xs text-[#A7ADB8]">
+                {analytics.targetCategories.map((cat, index) => {
+                  const tone =
+                    DYNAMIC_CATEGORY_PALETTE[index % DYNAMIC_CATEGORY_PALETTE.length]!;
+                  return (
+                    <span key={cat.id}>
+                      {index > 0 && ' · '}
+                      <strong style={{ color: tone.fg }}>
+                        {cat.found} {cat.label}
+                      </strong>
+                    </span>
+                  );
+                })}
+              </span>
+            )
           )}
         </div>
 
@@ -862,6 +915,193 @@ function AnalyticsBody() {
                         className={`${btnSecondary} h-8 px-4 text-xs`}
                       >
                         Show more ({filteredClassifications.length - visibleRows} remaining)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Dynamic Category Breakdown for all other projects (Press & every future project) */}
+      {!showSplitSection && analytics.targetCategories.length > 0 && (
+        <section className={`${card} flex flex-col gap-5 p-6`}>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex flex-col gap-1">
+              <Eyebrow color="#5ED3DF">
+                Project Categories · {plural(analytics.targetCategories.length, 'category')}
+              </Eyebrow>
+              <h2 className="m-0 text-lg font-semibold text-[#F1F2F4]">Category Breakdown</h2>
+              <p className="m-0 max-w-3xl text-xs text-[#A7ADB8]">
+                Automatically reflects the target{' '}
+                {analytics.targetCategories.length === 1 ? 'category' : 'categories'} configured for{' '}
+                {title}.
+              </p>
+            </div>
+          </div>
+
+          <div
+            className={`grid grid-cols-1 gap-4 ${
+              analytics.targetCategories.length === 2
+                ? 'lg:grid-cols-2'
+                : analytics.targetCategories.length >= 3
+                  ? 'lg:grid-cols-2 xl:grid-cols-3'
+                  : ''
+            }`}
+          >
+            {analytics.targetCategories.map((cat, index) => {
+              const tone = DYNAMIC_CATEGORY_PALETTE[index % DYNAMIC_CATEGORY_PALETTE.length]!;
+              return (
+                <CategorySplitCard
+                  key={cat.id}
+                  metrics={cat}
+                  totalCampaignFound={analytics.totalFound}
+                  accentColor={tone.accent}
+                  badgeBg={tone.bg}
+                  badgeFg={tone.fg}
+                  badgeLabel={entityBadgeLabel(cat.entityKind)}
+                />
+              );
+            })}
+          </div>
+
+          {analytics.targetCategoryAssignments.length > 0 && (
+            <div className="flex flex-col gap-3 border-t border-[#22262E] pt-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setShowAuditTable((prev) => !prev)}
+                  className="inline-flex items-center gap-2 text-xs font-semibold text-[#C9CDD4] transition hover:text-[#F1F2F4]"
+                >
+                  <Icon name={showAuditTable ? 'chevronDown' : 'chevronRight'} size={14} />
+                  <span>
+                    Inspect every lead ({plural(analytics.targetCategoryAssignments.length, 'prospect')} ·
+                    Category &amp; current status)
+                  </span>
+                </button>
+
+                {!showAuditTable && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAuditTable(true)}
+                    className={`${btnSecondary} h-8 px-3 text-xs`}
+                  >
+                    View all leads
+                  </button>
+                )}
+              </div>
+
+              {showAuditTable && (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          {
+                            id: 'all',
+                            label: `All (${analytics.targetCategoryAssignments.length})`,
+                          },
+                          ...(analytics.targetCategories.length > 1
+                            ? analytics.targetCategories.map((cat) => ({
+                                id: `cat:${cat.id}`,
+                                label: `${cat.label} (${cat.found})`,
+                              }))
+                            : []),
+                          { id: 'sent', label: `Sent (${analytics.totalEmailsSent})` },
+                          { id: 'engaged', label: `Engaged (${analytics.totalEngaged})` },
+                          { id: 'qualified', label: `Qualified (${analytics.totalQualified})` },
+                          { id: 'to_review', label: `To review (${totalWaiting})` },
+                          { id: 'rejected', label: `Rejected (${analytics.totalRejected})` },
+                        ] as Array<{ id: string; label: string }>
+                      ).map((tab) => {
+                        const active = genericAuditFilter === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              setGenericAuditFilter(tab.id);
+                              setVisibleRows(30);
+                            }}
+                            className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                              active
+                                ? 'border border-[#2E6B75] bg-[#12313A] text-[#9BE6EE]'
+                                : 'border border-[#22262E] bg-[#0E1014] text-[#A7ADB8] hover:border-[#3A3F4A] hover:text-[#F1F2F4]'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <input
+                      type="search"
+                      value={auditSearch}
+                      onChange={(e) => {
+                        setAuditSearch(e.target.value);
+                        setVisibleRows(30);
+                      }}
+                      placeholder="Filter prospects by name, role, org…"
+                      className={`${inputClass} h-9 max-w-[280px] text-xs`}
+                    />
+                  </div>
+
+                  {filteredGenericAssignments.length === 0 ? (
+                    <p className="m-0 rounded-xl border border-[#22262E] bg-[#0E1014] px-4 py-6 text-center text-xs text-[#8A909C]">
+                      No prospects match this filter.
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {filteredGenericAssignments.slice(0, visibleRows).map((item) => {
+                        const entry = entryById.get(item.recordId);
+                        const status = entry ? resolveLeadStatus(entry) : 'to_review';
+                        const statusCfg = LEAD_STATUS_CONFIG[status];
+                        const roleOrg = [item.role, item.organisation].filter(Boolean).join(' · ');
+                        const catIdx = Math.max(
+                          0,
+                          analytics.targetCategories.findIndex((c) => c.id === item.categoryId),
+                        );
+                        const tone =
+                          DYNAMIC_CATEGORY_PALETTE[catIdx % DYNAMIC_CATEGORY_PALETTE.length]!;
+
+                        return (
+                          <div
+                            key={item.recordId}
+                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#22262E] bg-[#0E1014] px-4 py-2.5"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-semibold text-[#F1F2F4]">
+                                  {item.name}
+                                </span>
+                                <Pill bg={tone.bg} fg={tone.fg}>
+                                  {item.categoryLabel}
+                                </Pill>
+                                <Pill bg={statusCfg.bg} fg={statusCfg.fg}>
+                                  {statusCfg.label}
+                                </Pill>
+                              </div>
+                              {roleOrg && (
+                                <span className="text-[11.5px] text-[#A7ADB8]">{roleOrg}</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {filteredGenericAssignments.length > visibleRows && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleRows((prev) => prev + 40)}
+                        className={`${btnSecondary} h-8 px-4 text-xs`}
+                      >
+                        Show more ({filteredGenericAssignments.length - visibleRows} remaining)
                       </button>
                     </div>
                   )}

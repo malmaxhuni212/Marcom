@@ -568,3 +568,56 @@ test('unseparated messy campaign re-classifies person prospects as Authors and p
   assert.equal(summary.authorsVsSponsors.sponsors.rejected, 1);
   assert.equal(summary.authorsVsSponsors.publishingOrganisations.found, 0);
 });
+
+test('non-entrants campaigns (such as Press) use their own single or multi-target categories without forcing Authors/Sponsors split', () => {
+  const pressBrief = makeMayaBrief([
+    {
+      id: 'target-press',
+      target_type: 'Presses',
+      entity_kind: 'organisation',
+      description: 'Literary press, journalists, and book media outlets',
+      geography_mode: 'unrestricted',
+      geography: [],
+      qualification_criteria: [],
+      exclusion_criteria: [],
+      priority: 'primary',
+    },
+  ]);
+  pressBrief.project.name = 'Maya Press Outreach';
+  pressBrief.project.description = 'Press outreach for the Maya Poetry Book Awards';
+
+  const research: ResearchEntry[] = [
+    makeProspect({
+      recordId: 'press-1',
+      name: 'The Guardian Books Desk',
+      entityKind: 'organisation',
+      targetId: 'legacy-import',
+      targetType: 'Imported',
+      leadStatus: 'sent',
+      email: 'books@guardian.co.uk',
+    }),
+    makeProspect({
+      recordId: 'press-2',
+      name: 'Poetry London Editorial',
+      entityKind: 'organisation',
+      targetId: 'target-press',
+      targetType: 'Presses',
+      leadStatus: 'engaged',
+      relationshipStatus: 'engaged',
+    }),
+  ];
+
+  const summary = computeCampaignAnalytics({
+    projectName: 'Maya Press Outreach',
+    brief: pressBrief,
+    research,
+  });
+
+  assert.equal(summary.authorsVsSponsors.isApplicable, false);
+  assert.equal(summary.targetCategories.length, 1);
+  assert.equal(summary.targetCategories[0]?.label, 'Presses');
+  assert.equal(summary.targetCategories[0]?.found, 2);
+  assert.equal(summary.targetCategories[0]?.emailsSent, 2);
+  assert.equal(summary.targetCategories[0]?.engaged, 1);
+  assert.equal(summary.targetCategoryAssignments.length, 2);
+});

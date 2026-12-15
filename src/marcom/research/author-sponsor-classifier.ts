@@ -85,6 +85,16 @@ export interface CategoryMetrics {
   sendRatePct: number;
 }
 
+export interface ProjectLeadCategoryAssignment {
+  recordId: string;
+  name: string;
+  entityKind: 'person' | 'organisation' | 'unknown';
+  categoryId: string;
+  categoryLabel: string;
+  role: string | null;
+  organisation: string | null;
+}
+
 export interface CampaignAnalyticsSummary {
   totalFound: number;
   totalEmailsSent: number;
@@ -101,6 +111,7 @@ export interface CampaignAnalyticsSummary {
   sendRatePct: number;
   responseRatePct: number;
   targetCategories: CategoryMetrics[];
+  targetCategoryAssignments: ProjectLeadCategoryAssignment[];
   authorsVsSponsors: {
     isApplicable: boolean;
     targetsSeparated: boolean;
@@ -212,21 +223,41 @@ export function isMayaOrEntrantsCampaign(
   projectName?: string | null,
   brief?: StructuredBrief | null,
 ): boolean {
-  const combined = [
-    projectName ?? '',
-    brief?.project?.name ?? '',
-    brief?.project?.description ?? '',
-    ...(brief?.targets ?? []).map((t) => `${t.target_type} ${t.description ?? ''}`),
-  ]
+  if (areTargetsSeparatedIntoAuthorsAndSponsors(brief)) {
+    return true;
+  }
+
+  const titleText = `${projectName ?? ''} ${brief?.project?.name ?? ''}`.toLowerCase();
+  const targets = brief?.targets ?? [];
+  const allTargetText = targets
+    .map((t) => `${t.target_type} ${t.description ?? ''}`)
     .join(' ')
     .toLowerCase();
 
-  return (
-    combined.includes('maya') ||
-    combined.includes('poetry book awards') ||
-    combined.includes('possible entrants') ||
-    (AUTHOR_TARGET_PATTERN.test(combined) && SPONSOR_TARGET_PATTERN.test(combined))
+  // Explicitly match campaigns about Entrants & Sponsors (e.g. "Maya Possible Entrants")
+  // without falsely forcing unrelated campaigns (such as Press/PR or future projects)
+  // into Authors / Sponsors / Publishing Organisations.
+  if (/\b(?:possible\s+)?entrants?\b/i.test(titleText)) {
+    return true;
+  }
+
+  // Only treat as an Authors + Sponsors campaign when the brief targets themselves
+  // span both author/entrant targets and sponsor targets (or a target mentions both).
+  const hasAuthorTarget = targets.some((t) =>
+    AUTHOR_TARGET_PATTERN.test(`${t.target_type} ${t.description ?? ''}`),
   );
+  const hasSponsorTarget = targets.some((t) =>
+    SPONSOR_TARGET_PATTERN.test(`${t.target_type} ${t.description ?? ''}`),
+  );
+  if (hasAuthorTarget && hasSponsorTarget) {
+    return true;
+  }
+
+  if (AUTHOR_TARGET_PATTERN.test(allTargetText) && SPONSOR_TARGET_PATTERN.test(allTargetText)) {
+    return true;
+  }
+
+  return false;
 }
 
 export function areTargetsSeparatedIntoAuthorsAndSponsors(
@@ -781,11 +812,32 @@ function buildMetricsForEntries(input: {
   };
 }
 
+function normalizeCategoryMatchKey(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\b([a-z]{4,})es\b/g, '$1')
+    .replace(/\b([a-z]{4,})s\b/g, '$1');
+}
+
+const GENERIC_CATEGORY_LABELS = new Set([
+  '',
+  'general',
+  'default',
+  'other',
+  'imported',
+  'csv import',
+  'uncategorized',
+  'other / uncategorized',
+]);
+
 /**
  * Computes comprehensive real-time analytics for any MARCOM campaign, including:
  * - Total prospects found, total emails sent with MARCOM, engaged, qualified, personalized, to review
- * - Per-target-audience breakdown with exact Found & Emails Sent counts
- * - Authors vs. Sponsors classification & database sync status
+ * - Dynamic per-target-audience breakdown matching each project's real categories (works for 1 or N categories)
+ * - Authors vs. Sponsors vs. Publishing Organisations classification when applicable
  */
 export function computeCampaignAnalytics(input: {
   projectName?: string | null;
@@ -809,48 +861,108 @@ export function computeCampaignAnalytics(input: {
       ? Math.round(((overall.engaged + overall.qualified) / overall.emailsSent) * 100)
       : 0;
 
-  // Per-target-audience breakdown (preserving every configured target + catching any unmapped prospects)
+  // Dynamic per-target-audience breakdown matching each project's real configured categories
   const configuredTargets = brief?.targets ?? [];
-  const matchedIds = new Set<string>();
-  const targetCategories: CategoryMetrics[] = configuredTargets.map((target) => {
-    const items = research.filter((entry) => {
-      const hit =
-        entry.record.brief_target_id === target.id ||
-        entry.record.target_type.trim().toLowerCase() === target.target_type.trim().toLowerCase();
-      if (hit) matchedIds.add(entry.record.record_id);
-      return hit;
-    });
-    return buildMetricsForEntries({
+  const entriesByCategoryId = new Map<string, ResearchEntry[]>();
+  for (const target of configuredTargets) {
+    entriesByCategoryId.set(target.id, []);
+  }
+
+  const assignmentByRecordId = new Map<string, { categoryId: string; categoryLabel: string }>();
+  const unmappedEntries: ResearchEntry[] = [];
+
+  for (const entry of research) {
+    const entryTargetId = (entry.record.brief_target_id || '').trim();
+    const entryTargetType = (entry.record.target_type || '').trim();
+    const entryNormKey = normalizeCategoryMatchKey(entryTargetType);
+
+    let matchedTarget = configuredTargets.find(
+      (target) =>
+        target.id === entryTargetId ||
+        target.target_type.trim().toLowerCase() === entryTargetType.toLowerCase() ||
+        (entryNormKey.length >= 3 &&
+          normalizeCategoryMatchKey(target.target_type) === entryNormKey),
+    );
+
+    // If a project has only 1 configured category (e.g. a Press-only project),
+    // keep all leads inside that single category unless the project defines multiple categories.
+    if (!matchedTarget && configuredTargets.length === 1) {
+      matchedTarget = configuredTargets[0];
+    }
+
+    if (matchedTarget) {
+      entriesByCategoryId.get(matchedTarget.id)?.push(entry);
+      assignmentByRecordId.set(entry.record.record_id, {
+        categoryId: matchedTarget.id,
+        categoryLabel: matchedTarget.target_type,
+      });
+    } else {
+      unmappedEntries.push(entry);
+    }
+  }
+
+  const targetCategories: CategoryMetrics[] = configuredTargets.map((target) =>
+    buildMetricsForEntries({
       id: target.id,
       label: target.target_type,
       description: target.description ?? '',
       entityKind: target.entity_kind === 'person' ? 'person' : 'organisation',
-      entries: items,
-    });
-  });
+      entries: entriesByCategoryId.get(target.id) ?? [],
+    }),
+  );
 
-  const unmappedEntries = research.filter((e) => !matchedIds.has(e.record.record_id));
   if (unmappedEntries.length > 0) {
-    // Group unmapped entries by their stored target_type so nothing is silently omitted from Analytics
+    // Group any remaining unmapped entries by their stored target_type so nothing is silently omitted
     const byType = new Map<string, ResearchEntry[]>();
     for (const entry of unmappedEntries) {
-      const key = entry.record.target_type?.trim() || 'Other / Uncategorized';
+      const rawType = entry.record.target_type?.trim() || '';
+      const key = GENERIC_CATEGORY_LABELS.has(rawType.toLowerCase())
+        ? projectName?.trim() || 'General'
+        : rawType;
       const list = byType.get(key) ?? [];
       list.push(entry);
       byType.set(key, list);
     }
     for (const [label, list] of byType.entries()) {
+      const id = `unmapped-${normalizeCategoryKey(label)}`;
+      const entityKinds = new Set(list.map((e) => e.record.identity.entity_kind));
+      const entityKind: 'person' | 'organisation' | 'mixed' =
+        entityKinds.size === 1
+          ? entityKinds.has('person')
+            ? 'person'
+            : 'organisation'
+          : 'mixed';
       targetCategories.push(
         buildMetricsForEntries({
-          id: `unmapped-${normalizeCategoryKey(label)}`,
+          id,
           label,
-          description: 'Legacy or unmapped category from earlier imports/research',
-          entityKind: 'mixed',
+          description: 'Category derived from prospect records in this project',
+          entityKind,
           entries: list,
         }),
       );
+      for (const entry of list) {
+        assignmentByRecordId.set(entry.record.record_id, {
+          categoryId: id,
+          categoryLabel: label,
+        });
+      }
     }
   }
+
+  const targetCategoryAssignments: ProjectLeadCategoryAssignment[] = research.map((entry) => {
+    const assigned = assignmentByRecordId.get(entry.record.record_id);
+    const rawKind = entry.record.identity.entity_kind ?? entry.seed.entity_kind ?? 'unknown';
+    return {
+      recordId: entry.record.record_id,
+      name: normalizeText(entry.record.identity.name || entry.seed.name || 'Unnamed prospect'),
+      entityKind: rawKind === 'person' || rawKind === 'organisation' ? rawKind : 'unknown',
+      categoryId: assigned?.categoryId ?? 'general',
+      categoryLabel: assigned?.categoryLabel ?? (entry.record.target_type || 'General'),
+      role: entry.record.role || entry.seed.role || null,
+      organisation: entry.record.organisation || entry.seed.organisation || null,
+    };
+  });
 
   // Only trust existing Authors/Sponsors DB tags AFTER the campaign brief targets have actually
   // been separated into Authors & Sponsors; on messy unseparated projects, always analyze fresh
@@ -913,6 +1025,7 @@ export function computeCampaignAnalytics(input: {
     sendRatePct: overall.sendRatePct,
     responseRatePct,
     targetCategories,
+    targetCategoryAssignments,
     authorsVsSponsors: {
       isApplicable: isMayaOrEntrantsCampaign(projectName, brief),
       targetsSeparated,

@@ -1497,6 +1497,26 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     return [...set];
   }, [research]);
 
+  const hasSavedPersonalization = (entry: ResearchEntry): boolean => {
+    const draft = draftByRecordId.get(entry.record.record_id);
+    if (!draft) return false;
+    return Boolean(
+      draft.copy ||
+        (draft.channel_drafts && Object.keys(draft.channel_drafts).length > 0),
+    );
+  };
+
+  const effectiveLeadStatus = (entry: ResearchEntry): LeadStatus => {
+    const base = resolveLeadStatus(entry, sentIds);
+    if (
+      (base === 'to_review' || base === 'more_research') &&
+      (hasSavedPersonalization(entry) || entry.review?.status === 'shortlisted')
+    ) {
+      return 'personalized';
+    }
+    return base;
+  };
+
   // Counts per status tab (All + 7 Lead Statuses)
   const counts = useMemo(() => {
     const map: Record<LeadStatus | 'all', number> = {
@@ -1510,19 +1530,19 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       rejected: 0,
     };
     for (const entry of research) {
-      const st = resolveLeadStatus(entry, sentIds);
+      const st = effectiveLeadStatus(entry);
       map[st] = (map[st] ?? 0) + 1;
     }
     return map;
-  }, [research, sentIds]);
+  }, [research, sentIds, draftByRecordId]);
 
   const approvedEntries = useMemo(
     () =>
       research.filter(
         (entry) =>
-          resolveLeadStatus(entry, sentIds) === 'personalized',
+          effectiveLeadStatus(entry) === 'personalized',
       ),
-    [research, sentIds],
+    [research, sentIds, draftByRecordId],
   );
 
   const readyDraftEntries = useMemo(
@@ -1563,7 +1583,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const waterfallBucketOf = (
     entry: ResearchEntry,
   ): 'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | null => {
-    const leadStatus = resolveLeadStatus(entry, sentIds);
+    const leadStatus = effectiveLeadStatus(entry);
     // Only categorize leads that are not personalized, sent, rejected, qualified, or engaged
     if (
       leadStatus === 'personalized' ||
@@ -1599,13 +1619,13 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       else if (bucket === 'needs_research') needsResearch += 1;
     }
     return { highFit, mediumFit, lowFit, needsResearch };
-  }, [research, sentIds]);
+  }, [research, sentIds, draftByRecordId]);
 
   const visible = useMemo(() => {
     const filtered = research.filter((entry) => {
       const id = entry.record.record_id;
       const meta = rowMetaById.get(id);
-      const leadStatus = resolveLeadStatus(entry, sentIds);
+      const leadStatus = effectiveLeadStatus(entry);
       if (gapFilter === 'personalized') {
         if (leadStatus !== 'personalized') return false;
       } else if (gapFilter) {
@@ -1634,7 +1654,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       }
       return (b.record.researched_at || '').localeCompare(a.record.researched_at || '');
     });
-  }, [research, tab, gapFilter, filters, effectiveQuery, sort, brief, sentIds, rowMetaById]);
+  }, [research, tab, gapFilter, filters, effectiveQuery, sort, brief, sentIds, draftByRecordId, rowMetaById]);
 
   const selectedEntry = useMemo(
     () => (selectedId ? research.find((entry) => entry.record.record_id === selectedId) ?? null : null),
@@ -1792,7 +1812,21 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
           : [];
       for (const id of recordIds) {
         const entry = researchByRecordId.get(id);
-        updateResearchReview(id, 'shortlisted', entry?.review?.note ?? null);
+        const existingStatus = entry ? effectiveLeadStatus(entry) : 'to_review';
+        const nextStatus: LeadStatus =
+          existingStatus === 'sent' ||
+          existingStatus === 'engaged' ||
+          existingStatus === 'qualified' ||
+          existingStatus === 'rejected'
+            ? existingStatus
+            : 'personalized';
+        const nextRel =
+          nextStatus === 'sent'
+            ? 'contacted'
+            : nextStatus === 'engaged' || nextStatus === 'qualified'
+              ? nextStatus
+              : 'none';
+        updateResearchReview(id, 'shortlisted', entry?.review?.note ?? null, nextRel, nextStatus);
       }
       for (const item of returnedItems) {
         updateDraft(item);
@@ -1854,12 +1888,12 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     : tab === 'all' || tab === 'to_review';
 
   const handleQuickReview = () => {
-    const firstInVisible = visible.find((entry) => resolveLeadStatus(entry, sentIds) === 'to_review');
+    const firstInVisible = visible.find((entry) => effectiveLeadStatus(entry) === 'to_review');
     if (firstInVisible) {
       setSelectedId(firstInVisible.record.record_id);
       return;
     }
-    const firstInAll = research.find((entry) => resolveLeadStatus(entry, sentIds) === 'to_review');
+    const firstInAll = research.find((entry) => effectiveLeadStatus(entry) === 'to_review');
     if (firstInAll) {
       setGapFilter(null);
       setTab('to_review');
@@ -1870,7 +1904,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const handleViewDraftsBanner = () => {
     setGapFilter('personalized');
     const firstWithDraft =
-      visible.find((entry) => resolveLeadStatus(entry, sentIds) === 'personalized' && draftByRecordId.get(entry.record.record_id)?.copy) ??
+      visible.find((entry) => effectiveLeadStatus(entry) === 'personalized' && draftByRecordId.get(entry.record.record_id)?.copy) ??
       readyDraftEntries[0] ??
       approvedEntries[0];
     if (firstWithDraft) {
@@ -1891,7 +1925,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     overrideLeadStatus?: LeadStatus,
   ) => {
     const recId = entry.record.record_id;
-    const targetLeadStatus = overrideLeadStatus ?? resolveLeadStatus(entry, sentIds);
+    const targetLeadStatus = overrideLeadStatus ?? effectiveLeadStatus(entry);
     const { reviewStatus: revSt, relationshipStatus: relSt } =
       leadStatusToReviewAndRelationship(targetLeadStatus);
     const note =
@@ -2840,7 +2874,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                           >
                             <div className="flex items-center gap-1.5">
                               <LeadStatusSelector
-                                status={resolveLeadStatus(entry, sentIds)}
+                                status={effectiveLeadStatus(entry)}
                                 onChange={(nextStatus) => void handleStatusChange(entry, nextStatus)}
                                 compact
                               />
@@ -2856,7 +2890,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                       onClick={() =>
                                         setPendingRatingTransition({
                                           entry,
-                                          targetStatus: resolveLeadStatus(entry, sentIds),
+                                          targetStatus: effectiveLeadStatus(entry),
                                         })
                                       }
                                       title={`${leadRating}/10 — ${def.label} (${def.probabilityCue}): ${def.uiDescription} Click to update.`}
@@ -2878,7 +2912,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                                     onClick={() =>
                                       setPendingRatingTransition({
                                         entry,
-                                        targetStatus: resolveLeadStatus(entry, sentIds),
+                                        targetStatus: effectiveLeadStatus(entry),
                                       })
                                     }
                                     title="Rate this lead 1–10 to train MARCOM search"
@@ -3550,10 +3584,16 @@ function ProspectDetailPanel({
     locationOf(entry) || (entry.record.researched_at ? `Found ${shortDate(entry.record.researched_at)}` : null),
   ].filter(Boolean);
 
-  const currentLeadStatus = resolveLeadStatus(
+  const baseLeadStatus = resolveLeadStatus(
     entry,
     isSent ? { [entry.record.record_id]: true } : undefined,
   );
+  const currentLeadStatus: LeadStatus =
+    (baseLeadStatus === 'to_review' || baseLeadStatus === 'more_research') &&
+    (Boolean(draft?.copy) ||
+      Boolean(draft?.channel_drafts && Object.keys(draft.channel_drafts).length > 0))
+      ? 'personalized'
+      : baseLeadStatus;
   const currentLeadRating = resolveLeadRating(entry);
 
   const handleLeadStatusChange = async (nextLeadStatus: LeadStatus) => {

@@ -162,7 +162,16 @@ export function resolveLeadStatus(
     return 'sent';
   }
 
+  const rev = (entry.review?.status || '').trim().toLowerCase();
+
   if (entry.lead_status && LeadStatusSchema.safeParse(entry.lead_status).success) {
+    // Heal previously personalized leads whose lead_status remained at pre-personalization defaults
+    if (
+      (entry.lead_status === 'to_review' || entry.lead_status === 'more_research') &&
+      rev === 'shortlisted'
+    ) {
+      return 'personalized';
+    }
     return entry.lead_status as LeadStatus;
   }
 
@@ -171,7 +180,6 @@ export function resolveLeadStatus(
   if (rel === 'engaged' || rel === 'responded') return 'engaged';
   if (rel === 'contacted' || rel === 'sent' || isOverriddenSent) return 'sent';
 
-  const rev = (entry.review?.status || '').trim().toLowerCase();
   if (rev === 'rejected') return 'rejected';
   if (rev === 'enrichment_requested') return 'more_research';
   if (rev === 'shortlisted') return 'personalized';

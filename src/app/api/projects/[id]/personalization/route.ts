@@ -70,6 +70,7 @@ import type { StructuredBrief } from '@/marcom/schemas/structured-brief';
 import { GeneratePersonalizationRequestSchema } from '@/marcom/personalization/request-contract';
 import { appendFeedback, createFeedbackItem } from '@/marcom/personalization/feedback';
 import { syncConnectedProjectRecordsToNotion } from '@/marcom/integrations/notion/sync';
+import { resolveLeadStatus, type LeadStatus } from '@/marcom/research/status';
 import { z } from 'zod';
 
 const FeedbackInputSchema = z.strictObject({
@@ -402,6 +403,28 @@ async function safeListResearch(
   return Array.from(map.values());
 }
 
+function leadStatusAfterPersonalization(entry: ResearchEntry): {
+  leadStatus: LeadStatus;
+  relationshipStatus: string | null | undefined;
+} {
+  const current = resolveLeadStatus(entry);
+  if (
+    current === 'sent' ||
+    current === 'engaged' ||
+    current === 'qualified' ||
+    current === 'rejected'
+  ) {
+    return {
+      leadStatus: current,
+      relationshipStatus: entry.relationship_status ?? undefined,
+    };
+  }
+  return {
+    leadStatus: 'personalized',
+    relationshipStatus: null,
+  };
+}
+
 async function safeUpdateResearchReview(
   actor: ActorContext,
   projectId: string,
@@ -409,16 +432,26 @@ async function safeUpdateResearchReview(
   status: 'needs_review' | 'shortlisted' | 'rejected' | 'enrichment_requested',
   note: string | null,
   allowFileFallback: boolean,
+  relationshipStatus?: string | null,
+  leadStatus?: LeadStatus | null,
 ): Promise<void> {
   if (isDatabaseConfigured() && UUID_REGEX.test(projectId)) {
     try {
-      await updateDbResearchReview(actor, projectId, recordId, status, note);
+      await updateDbResearchReview(
+        actor,
+        projectId,
+        recordId,
+        status,
+        note,
+        relationshipStatus,
+        leadStatus,
+      );
       return;
     } catch (error) {
       console.warn('DB updateResearchReview failed, falling back to file/memory store:', error);
     }
   }
-  updateFileResearchReview(projectId, recordId, status, note);
+  updateFileResearchReview(projectId, recordId, status, note, relationshipStatus, leadStatus);
 }
 
 async function safeUpdatePersonalizationCopy(
@@ -951,6 +984,7 @@ export async function POST(req: Request, { params }: RouteCtx) {
         ...existing,
         lead_settings: existing.lead_settings ?? resolvedLeadSettings,
       };
+      const postStatus = leadStatusAfterPersonalization(researchEntry);
       await safeUpdateResearchReview(
         actor,
         projectId,
@@ -958,6 +992,8 @@ export async function POST(req: Request, { params }: RouteCtx) {
         'shortlisted',
         researchEntry.review?.note ?? 'Personalized by Agent 3',
         access.allowFileFallback,
+        postStatus.relationshipStatus,
+        postStatus.leadStatus,
       );
       results.push(withLeadSettings);
       continue;
@@ -1030,6 +1066,7 @@ export async function POST(req: Request, { params }: RouteCtx) {
         previous_versions: previousVersions,
       };
 
+      const postStatus = leadStatusAfterPersonalization(researchEntry);
       await safeSavePersonalization(actor, projectId, generated, access.allowFileFallback);
       await safeUpdateResearchReview(
         actor,
@@ -1038,6 +1075,8 @@ export async function POST(req: Request, { params }: RouteCtx) {
         'shortlisted',
         researchEntry.review?.note ?? 'Personalized by Agent 3',
         access.allowFileFallback,
+        postStatus.relationshipStatus,
+        postStatus.leadStatus,
       );
       results.push(generated);
     } catch (err) {
@@ -1060,6 +1099,7 @@ export async function POST(req: Request, { params }: RouteCtx) {
         lead_settings: resolvedLeadSettings,
         previous_versions: previousVersions,
       };
+      const postStatus = leadStatusAfterPersonalization(researchEntry);
       await safeSavePersonalization(actor, projectId, fallback, access.allowFileFallback);
       await safeUpdateResearchReview(
         actor,
@@ -1068,6 +1108,8 @@ export async function POST(req: Request, { params }: RouteCtx) {
         'shortlisted',
         researchEntry.review?.note ?? 'Personalized by Agent 3',
         access.allowFileFallback,
+        postStatus.relationshipStatus,
+        postStatus.leadStatus,
       );
       results.push(fallback);
     }
@@ -1089,21 +1131,22 @@ export async function POST(req: Request, { params }: RouteCtx) {
 
   // If this campaign is already synced to Notion, push the newly personalized lead(s) immediately
   const personalizedIdSet = new Set(results.map((r) => r.record_id));
-  const refreshedResearch: ResearchEntry[] = allResearch.map((entry) =>
-    personalizedIdSet.has(entry.record.record_id)
-      ? {
-          ...entry,
-          review: {
-            project_id: projectId,
-            record_id: entry.record.record_id,
-            status: 'shortlisted',
-            note: entry.review?.note ?? 'Personalized by Agent 3',
-            reviewed_at: new Date().toISOString(),
-            reviewed_by: 'user',
-          },
-        }
-      : entry,
-  );
+  const refreshedResearch: ResearchEntry[] = allResearch.map((entry) => {
+    if (!personalizedIdSet.has(entry.record.record_id)) return entry;
+    const postStatus = leadStatusAfterPersonalization(entry);
+    return {
+      ...entry,
+      lead_status: postStatus.leadStatus,
+      review: {
+        project_id: projectId,
+        record_id: entry.record.record_id,
+        status: 'shortlisted',
+        note: entry.review?.note ?? 'Personalized by Agent 3',
+        reviewed_at: new Date().toISOString(),
+        reviewed_by: 'user',
+      },
+    };
+  });
   const draftsByRecordId: Record<string, PersonalizationEntry> = {};
   for (const d of allUpdated) draftsByRecordId[d.record_id] = d;
   for (const d of results) draftsByRecordId[d.record_id] = d;

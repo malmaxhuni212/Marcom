@@ -1212,11 +1212,17 @@ export async function updateResearchReview(
           : entry.relationship_status ?? null;
     const nextLeadStatus: LeadStatus =
       leadStatus ??
-      resolveLeadStatus({
-        ...entry,
-        relationship_status: nextRelationshipStatus,
-        review,
-      });
+      (status === 'shortlisted' &&
+      !nextRelationshipStatus &&
+      (!entry.lead_status ||
+        entry.lead_status === 'to_review' ||
+        entry.lead_status === 'more_research')
+        ? 'personalized'
+        : resolveLeadStatus({
+            ...entry,
+            relationship_status: nextRelationshipStatus,
+            review,
+          }));
     const updatedEntry: ResearchEntry = {
       ...entry,
       relationship_status: nextRelationshipStatus,
