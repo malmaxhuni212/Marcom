@@ -638,8 +638,11 @@ function AnalyticsBody() {
                     <div className="flex flex-col gap-1.5">
                       {filteredAssignments.slice(0, visibleRows).map((item) => {
                         const entry = entryById.get(item.recordId);
-                        const status = entry ? resolveLeadStatus(entry) : 'to_review';
-                        const statusCfg = LEAD_STATUS_CONFIG[status];
+                        const rawStatus = entry ? resolveLeadStatus(entry) : 'to_review';
+                        // Never expose 'personalized' as a status/category anywhere in Analytics
+                        const analyticsDisplayStatus =
+                          rawStatus === 'personalized' ? 'to_review' : rawStatus;
+                        const statusCfg = LEAD_STATUS_CONFIG[analyticsDisplayStatus];
                         const roleOrg = [item.role, item.organisation].filter(Boolean).join(' · ');
                         const catIdx = Math.max(
                           0,

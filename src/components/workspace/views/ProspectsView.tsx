@@ -525,7 +525,14 @@ export type TabId =
 export function normalizeTabId(tabId?: string | null): LeadStatus | 'all' {
   if (!tabId || tabId === 'all') return 'all';
   if (tabId === 'needs_review' || tabId === 'review') return 'to_review';
-  if (tabId === 'shortlisted' || tabId === 'approved' || tabId === 'personalized' || tabId === 'personalised') return 'all';
+  if (
+    tabId === 'shortlisted' ||
+    tabId === 'approved' ||
+    tabId === 'personalized' ||
+    tabId === 'personalised'
+  ) {
+    return 'personalized';
+  }
   if (tabId === 'enrichment_requested' || tabId === 'more' || tabId === 'more_research') return 'all';
   if (
     tabId === 'to_review' ||
@@ -695,13 +702,10 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
   const [tab, setTab] = useState<LeadStatus | 'all'>(() => normalizeTabId(initialTab));
   const [gapFilter, setGapFilter] = useState<
-    'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | 'personalized' | null
+    'high_fit' | 'medium_fit' | 'low_fit' | 'needs_research' | null
   >(() => {
     if (initialTab === 'more_research' || initialTab === 'enrichment_requested') {
       return 'needs_research';
-    }
-    if (initialTab === 'personalized' || initialTab === 'shortlisted') {
-      return 'personalized';
     }
     return null;
   });
@@ -1669,10 +1673,10 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       const id = entry.record.record_id;
       const meta = rowMetaById.get(id);
       const leadStatus = effectiveLeadStatus(entry);
-      if (gapFilter === 'personalized') {
-        if (!isPersonalizedInWaterfall(entry)) return false;
-      } else if (gapFilter) {
+      if (gapFilter) {
         if (waterfallBucketOf(entry) !== gapFilter) return false;
+      } else if (tab === 'personalized') {
+        if (!isPersonalizedInWaterfall(entry)) return false;
       } else if (tab !== 'all' && leadStatus !== tab) {
         return false;
       }
@@ -1889,7 +1893,8 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
         );
       } else {
         setCheckedIds({});
-        setGapFilter('personalized');
+        setGapFilter(null);
+        setTab('personalized');
         const firstReady = returnedItems.find((item) => item.copy) ?? returnedItems[0];
         if (openDrawerAfter && firstReady) {
           setSelectedId(firstReady.record_id);
@@ -1915,18 +1920,24 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const tabDefs: Array<{ id: LeadStatus | 'all'; label: string; dot?: boolean; dotColor?: string }> = [
     { id: 'all', label: `All · ${counts.all}` },
     { id: 'to_review', label: `To review · ${counts.to_review}` },
+    {
+      id: 'personalized',
+      label: `Personalized · ${personalizedWaterfallCount}`,
+      dot: true,
+      dotColor: '#5BD69A',
+    },
     { id: 'sent', label: `Sent · ${counts.sent}` },
     { id: 'engaged', label: `Engaged · ${counts.engaged}`, dot: true, dotColor: '#5ED3DF' },
     { id: 'qualified', label: `Qualified · ${counts.qualified}`, dot: true, dotColor: '#5BD69A' },
     { id: 'rejected', label: `Rejected · ${counts.rejected}` },
   ];
 
-  const isApprovedTab = gapFilter === 'personalized';
+  const isApprovedTab = !gapFilter && tab === 'personalized';
   const showDualBanners =
     !gapFilter && tab === 'all' && (counts.to_review > 0 || personalizedWaterfallCount > 0);
   const showSenderDetailsButton = gapFilter
-    ? gapFilter === 'high_fit' || gapFilter === 'medium_fit' || gapFilter === 'personalized'
-    : false;
+    ? gapFilter === 'high_fit' || gapFilter === 'medium_fit'
+    : tab === 'personalized';
   const showResearchConfigButton = gapFilter
     ? gapFilter === 'low_fit' || gapFilter === 'needs_research'
     : tab === 'all' || tab === 'to_review';
@@ -1946,7 +1957,8 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   };
 
   const handleViewDraftsBanner = () => {
-    setGapFilter('personalized');
+    setGapFilter(null);
+    setTab('personalized');
     const firstWithDraft =
       visible.find((entry) => isPersonalizedInWaterfall(entry) && hasSavedPersonalization(entry)) ??
       readyDraftEntries[0] ??
@@ -2301,7 +2313,6 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   { id: 'medium_fit', label: 'Medium fit', count: gapCounts.mediumFit },
                   { id: 'low_fit', label: 'Low fit', count: gapCounts.lowFit },
                   { id: 'needs_research', label: 'Needs deeper research', count: gapCounts.needsResearch },
-                  { id: 'personalized', label: 'Personalized', count: personalizedWaterfallCount },
                 ] as const
               ).map((pill) => {
                 const active = gapFilter === pill.id;
@@ -3025,7 +3036,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                             className="w-[1%] whitespace-nowrap border-b border-[#22262E] py-3 pl-7 pr-4 text-right"
                           >
                             <div className="inline-flex items-center justify-end gap-2">
-                              {status === 'shortlisted' || isSent || isEngagedOrQualified || gapFilter === 'personalized' || (!gapFilter && tab === 'sent') ? (
+                              {status === 'shortlisted' || isSent || isEngagedOrQualified || (!gapFilter && (tab === 'personalized' || tab === 'sent')) ? (
                                 <>
                                   {isEngagedOrQualified ? (
                                     <span className="inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[#1A5A3B] bg-[#0F3523]/70 px-2.5 text-xs font-semibold text-[#5BD69A]">
