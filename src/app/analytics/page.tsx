@@ -18,7 +18,6 @@ import {
 import { plural } from '@/components/workspace/format';
 import {
   computeCampaignAnalytics,
-  isEmailSentStatus,
   type CategoryMetrics,
   type ProjectLeadCategoryAssignment,
 } from '@/marcom/research/author-sponsor-classifier';
@@ -169,10 +168,10 @@ function CategorySplitCard({
             Sent (MARCOM)
           </span>
           <span className="text-[28px] font-semibold leading-tight" style={{ color: accentColor }}>
-            {metrics.emailsSent}
+            {metrics.sentOnly}
           </span>
           <span className="text-[11.5px] text-[#8A909C]">
-            {metrics.sendRatePct}% of {metrics.label.toLowerCase()} emailed
+            {pctOf(metrics.sentOnly, metrics.found)}% awaiting reply
           </span>
         </div>
       </div>
@@ -273,7 +272,7 @@ function AnalyticsBody() {
       const status = entry ? resolveLeadStatus(entry) : 'to_review';
 
       if (auditFilter === 'sent') {
-        if (!isEmailSentStatus(status)) return false;
+        if (status !== 'sent') return false;
       } else if (auditFilter === 'engaged') {
         if (status !== 'engaged') return false;
       } else if (auditFilter === 'qualified') {
@@ -358,7 +357,7 @@ function AnalyticsBody() {
         <div className="flex flex-wrap items-center gap-2">
           <Pill bg="#12313A" fg="#5ED3DF">
             <Icon name="send" size={12} />
-            {analytics.totalEmailsSent} sent with MARCOM ({analytics.sendRatePct}%)
+            {analytics.totalSentOnly} sent ({pctOf(analytics.totalSentOnly, analytics.totalFound)}%)
           </Pill>
           {analytics.totalEmailsSent > 0 && (
             <Pill bg="#0F3523" fg="#5BD69A">
@@ -435,11 +434,9 @@ function AnalyticsBody() {
               Sent (MARCOM)
             </span>
             <span className="text-[28px] font-semibold text-[#5ED3DF]">
-              {analytics.totalEmailsSent}
+              {analytics.totalSentOnly}
             </span>
-            <span className="text-[11.5px] text-[#8A909C]">
-              {analytics.totalSentOnly} awaiting reply
-            </span>
+            <span className="text-[11.5px] text-[#8A909C]">Awaiting reply</span>
           </div>
 
           <div className={`${inset} flex flex-col gap-0.5 p-4`}>
@@ -590,7 +587,7 @@ function AnalyticsBody() {
                                 label: `${cat.label} (${cat.found})`,
                               }))
                             : []),
-                          { id: 'sent', label: `Sent (${analytics.totalEmailsSent})` },
+                          { id: 'sent', label: `Sent (${analytics.totalSentOnly})` },
                           { id: 'engaged', label: `Engaged (${analytics.totalEngaged})` },
                           { id: 'qualified', label: `Qualified (${analytics.totalQualified})` },
                           { id: 'to_review', label: `To review (${totalWaiting})` },

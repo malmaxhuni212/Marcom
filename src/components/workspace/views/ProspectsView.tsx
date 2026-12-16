@@ -2887,9 +2887,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                       const name = meta?.name ?? prospectName(entry);
                       const status = meta?.status ?? reviewStatus(entry);
                       const rowLeadStatus = effectiveLeadStatus(entry);
-                      const isSent =
-                        rowLeadStatus === 'sent' ||
-                        Boolean(sentIds[id] || entry.relationship_status === 'contacted');
+                      const isSent = rowLeadStatus === 'sent';
                       const isEngagedOrQualified =
                         rowLeadStatus === 'engaged' || rowLeadStatus === 'qualified';
                       const statusMeta = isSent
