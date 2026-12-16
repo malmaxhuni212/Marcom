@@ -1552,14 +1552,11 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   };
 
   /**
-   * Every lead that has been personalized (or will be personalized) stays in the
-   * Personalized waterfall category — even after outreach is marked Sent, Engaged, or Qualified.
+   * A lead belongs in the Personalized main tab when it has been personalized and has not yet
+   * been moved to Sent, Engaged, Qualified, or Rejected.
    */
-  const isPersonalizedInWaterfall = (entry: ResearchEntry): boolean => {
-    const st = effectiveLeadStatus(entry);
-    if (st === 'rejected') return false;
-    return st === 'personalized' || hasSavedPersonalization(entry);
-  };
+  const isPersonalizedInWaterfall = (entry: ResearchEntry): boolean =>
+    effectiveLeadStatus(entry) === 'personalized';
 
   const personalizedWaterfallCount = useMemo(
     () => research.filter((entry) => isPersonalizedInWaterfall(entry)).length,
