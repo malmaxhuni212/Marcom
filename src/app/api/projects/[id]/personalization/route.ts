@@ -933,6 +933,18 @@ export async function POST(req: Request, { params }: RouteCtx) {
       saveFilePersonalization(projectId, updatedEntry);
     }
 
+    const postStatus = leadStatusAfterPersonalization(researchEntry);
+    await safeUpdateResearchReview(
+      actor,
+      projectId,
+      recId,
+      'shortlisted',
+      researchEntry.review?.note ?? 'Personalized by Agent 3',
+      access.allowFileFallback,
+      postStatus.relationshipStatus,
+      postStatus.leadStatus,
+    );
+
     const enriched = createEntryEnricher([researchEntry])(updatedEntry);
     return NextResponse.json({
       success: true,

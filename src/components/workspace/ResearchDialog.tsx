@@ -95,7 +95,7 @@ export default function ResearchDialog() {
             <div className="grid gap-2.5 sm:grid-cols-2">
               {targets.map((target) => {
                 const on = target.id === selected?.id;
-                const found = entriesForTarget(bundle.research, target).length;
+                const found = entriesForTarget(bundle.research, target, targets).length;
                 return (
                   <label
                     key={target.id}

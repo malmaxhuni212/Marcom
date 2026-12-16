@@ -254,6 +254,34 @@ export async function getCampaign(
   return row ? toProjectMemory(row.campaign, row.config) : null;
 }
 
+export async function findLatestHistoricalBriefWhere(
+  actor: ActorContext,
+  campaignId: string,
+  predicate: (brief: StructuredBrief) => boolean,
+  database: MarcomDatabase = getDatabase(),
+): Promise<StructuredBrief | null> {
+  if (!UUID_REGEX.test(campaignId)) return null;
+  const rows = await database
+    .select({ config: campaignConfigVersions })
+    .from(campaignConfigVersions)
+    .innerJoin(campaigns, eq(campaigns.id, campaignConfigVersions.campaignId))
+    .where(
+      and(
+        eq(campaigns.workspaceId, actor.workspaceId),
+        eq(campaignConfigVersions.campaignId, campaignId),
+      ),
+    )
+    .orderBy(desc(campaignConfigVersions.version));
+
+  for (const { config } of rows) {
+    const brief = readStructuredBrief(config);
+    if (brief && predicate(brief)) {
+      return brief;
+    }
+  }
+  return null;
+}
+
 export async function createCampaign(
   actor: ActorContext,
   input: CreateCampaignInput,

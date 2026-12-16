@@ -21,7 +21,9 @@ import {
   remapCategoryTemplatesForAuthorsSponsors,
   SPONSORS_TARGET_ID,
   SPONSORS_TARGET_LABEL,
+  isMayaOrEntrantsCampaign,
 } from './author-sponsor-classifier';
+import { resolveProjectTargetForEntry } from './target-matching';
 
 interface FixtureOptions {
   recordId: string;
@@ -620,4 +622,18 @@ test('non-entrants campaigns (such as Press) use their own single or multi-targe
   assert.equal(summary.targetCategories[0]?.emailsSent, 2);
   assert.equal(summary.targetCategories[0]?.engaged, 1);
   assert.equal(summary.targetCategoryAssignments.length, 2);
+
+  // Research modal & Prospects filter target resolver must match Analytics count 1-to-1
+  const resolvedCount = research.filter(
+    (entry) => resolveProjectTargetForEntry(pressBrief.targets, entry)?.id === 'target-press',
+  ).length;
+  assert.equal(resolvedCount, summary.targetCategories[0]?.found);
+
+  // Even if a Press campaign previously had Authors/Sponsors targets written to it,
+  // isMayaOrEntrantsCampaign must never classify a Press project as an Entrants campaign.
+  const accidentallySeparatedPress = buildAuthorsAndSponsorsBrief(pressBrief);
+  assert.equal(
+    isMayaOrEntrantsCampaign('Maya Press & Media', accidentallySeparatedPress),
+    false,
+  );
 });

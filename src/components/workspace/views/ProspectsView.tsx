@@ -1547,6 +1547,21 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     return base;
   };
 
+  /**
+   * Every lead that has been personalized (or will be personalized) stays in the
+   * Personalized waterfall category — even after outreach is marked Sent, Engaged, or Qualified.
+   */
+  const isPersonalizedInWaterfall = (entry: ResearchEntry): boolean => {
+    const st = effectiveLeadStatus(entry);
+    if (st === 'rejected') return false;
+    return st === 'personalized' || hasSavedPersonalization(entry);
+  };
+
+  const personalizedWaterfallCount = useMemo(
+    () => research.filter((entry) => isPersonalizedInWaterfall(entry)).length,
+    [research, sentIds, draftByRecordId],
+  );
+
   // Counts per status tab (All + 7 Lead Statuses)
   const counts = useMemo(() => {
     const map: Record<LeadStatus | 'all', number> = {
@@ -1568,10 +1583,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
 
   const approvedEntries = useMemo(
     () =>
-      research.filter(
-        (entry) =>
-          effectiveLeadStatus(entry) === 'personalized',
-      ),
+      research.filter((entry) => isPersonalizedInWaterfall(entry)),
     [research, sentIds, draftByRecordId],
   );
 
@@ -1616,6 +1628,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
     const leadStatus = effectiveLeadStatus(entry);
     // Only categorize leads that are not personalized, sent, rejected, qualified, or engaged
     if (
+      isPersonalizedInWaterfall(entry) ||
       leadStatus === 'personalized' ||
       leadStatus === 'sent' ||
       leadStatus === 'rejected' ||
@@ -1657,7 +1670,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       const meta = rowMetaById.get(id);
       const leadStatus = effectiveLeadStatus(entry);
       if (gapFilter === 'personalized') {
-        if (leadStatus !== 'personalized') return false;
+        if (!isPersonalizedInWaterfall(entry)) return false;
       } else if (gapFilter) {
         if (waterfallBucketOf(entry) !== gapFilter) return false;
       } else if (tab !== 'all' && leadStatus !== tab) {
@@ -1909,7 +1922,8 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   ];
 
   const isApprovedTab = gapFilter === 'personalized';
-  const showDualBanners = !gapFilter && tab === 'all' && (counts.to_review > 0 || counts.personalized > 0);
+  const showDualBanners =
+    !gapFilter && tab === 'all' && (counts.to_review > 0 || personalizedWaterfallCount > 0);
   const showSenderDetailsButton = gapFilter
     ? gapFilter === 'high_fit' || gapFilter === 'medium_fit' || gapFilter === 'personalized'
     : false;
@@ -1934,7 +1948,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const handleViewDraftsBanner = () => {
     setGapFilter('personalized');
     const firstWithDraft =
-      visible.find((entry) => effectiveLeadStatus(entry) === 'personalized' && draftByRecordId.get(entry.record.record_id)?.copy) ??
+      visible.find((entry) => isPersonalizedInWaterfall(entry) && hasSavedPersonalization(entry)) ??
       readyDraftEntries[0] ??
       approvedEntries[0];
     if (firstWithDraft) {
@@ -2287,7 +2301,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   { id: 'medium_fit', label: 'Medium fit', count: gapCounts.mediumFit },
                   { id: 'low_fit', label: 'Low fit', count: gapCounts.lowFit },
                   { id: 'needs_research', label: 'Needs deeper research', count: gapCounts.needsResearch },
-                  { id: 'personalized', label: 'Personalized', count: counts.personalized },
+                  { id: 'personalized', label: 'Personalized', count: personalizedWaterfallCount },
                 ] as const
               ).map((pill) => {
                 const active = gapFilter === pill.id;
@@ -2508,14 +2522,14 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                   <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-[#5BD69A]" />
                   <span className="truncate text-sm text-[#B7D9C6]">
                     <span className="font-semibold text-[#8EE6B6]">
-                      {counts.personalized} personalized · drafts ready
+                      {personalizedWaterfallCount} personalized · drafts ready
                     </span>
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
-                    disabled={counts.personalized === 0 || personalising}
+                    disabled={personalizedWaterfallCount === 0 || personalising}
                     onClick={handleViewDraftsBanner}
                     className="h-9 shrink-0 rounded-[10px] border border-[#2F6B4B] bg-transparent px-3.5 text-[13px] font-semibold text-[#8EE6B6] transition hover:bg-[#153324] disabled:opacity-40"
                   >
@@ -2571,14 +2585,43 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                     Move {selectedVisibleIds.length} back to Personalized
                   </button>
                 ) : isApprovedTab ? (
-                  <button
-                    type="button"
-                    onClick={() => markLeadsSent(selectedVisibleIds, true)}
-                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#5ED3DF] px-4 text-[13px] font-semibold text-[#0E1014] transition hover:opacity-95"
-                  >
-                    <Icon name="check" size={15} stroke={2.6} />
-                    Mark {selectedVisibleIds.length} as sent
-                  </button>
+                  (() => {
+                    const unsentSelectedIds = selectedVisibleIds.filter((id) => {
+                      const entry = researchByRecordId.get(id);
+                      if (!entry) return false;
+                      const st = effectiveLeadStatus(entry);
+                      return st !== 'sent' && st !== 'engaged' && st !== 'qualified';
+                    });
+                    const sentOnlySelectedIds = selectedVisibleIds.filter((id) => {
+                      const entry = researchByRecordId.get(id);
+                      return entry ? effectiveLeadStatus(entry) === 'sent' : false;
+                    });
+                    if (unsentSelectedIds.length > 0) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => markLeadsSent(unsentSelectedIds, true)}
+                          className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#5ED3DF] px-4 text-[13px] font-semibold text-[#0E1014] transition hover:opacity-95"
+                        >
+                          <Icon name="check" size={15} stroke={2.6} />
+                          Mark {unsentSelectedIds.length} as sent
+                        </button>
+                      );
+                    }
+                    if (sentOnlySelectedIds.length > 0) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => markLeadsSent(sentOnlySelectedIds, false)}
+                          className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#2E6B75] bg-[#12313A] px-4 text-[13px] font-semibold text-[#9BE6EE] transition hover:bg-[#183D48]"
+                        >
+                          <Icon name="arrowLeft" size={14} />
+                          Unmark {sentOnlySelectedIds.length} sent
+                        </button>
+                      );
+                    }
+                    return null;
+                  })()
                 ) : (
                   <>
                     {selectedVisibleIds.some((id) => {
@@ -2835,7 +2878,12 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                       const meta = rowMetaById.get(id);
                       const name = meta?.name ?? prospectName(entry);
                       const status = meta?.status ?? reviewStatus(entry);
-                      const isSent = Boolean(sentIds[id] || entry.relationship_status === 'contacted');
+                      const rowLeadStatus = effectiveLeadStatus(entry);
+                      const isSent =
+                        rowLeadStatus === 'sent' ||
+                        Boolean(sentIds[id] || entry.relationship_status === 'contacted');
+                      const isEngagedOrQualified =
+                        rowLeadStatus === 'engaged' || rowLeadStatus === 'qualified';
                       const statusMeta = isSent
                         ? { label: 'Sent', bg: '#12313A', fg: '#9BE6EE' }
                         : STATUS_META[status];
@@ -2977,22 +3025,29 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                             className="w-[1%] whitespace-nowrap border-b border-[#22262E] py-3 pl-7 pr-4 text-right"
                           >
                             <div className="inline-flex items-center justify-end gap-2">
-                              {status === 'shortlisted' || isSent || gapFilter === 'personalized' || (!gapFilter && tab === 'sent') ? (
+                              {status === 'shortlisted' || isSent || isEngagedOrQualified || gapFilter === 'personalized' || (!gapFilter && tab === 'sent') ? (
                                 <>
-                                  <button
-                                    type="button"
-                                    aria-label={isSent ? `Unmark ${name} as sent` : `Mark ${name} as sent`}
-                                    title={isSent ? 'Move back to Personalized tab' : 'Mark outreach as sent and move to Sent tab'}
-                                    onClick={() => toggleSent(id)}
-                                    className={`inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border px-2.5 text-xs font-semibold transition ${
-                                      isSent
-                                        ? 'border-[#2E6B75] bg-[#12313A] text-[#9BE6EE] hover:bg-[#183D48]'
-                                        : 'border-[#2E6B75] bg-[#112229] text-[#5ED3DF] hover:bg-[#163039]'
-                                    }`}
-                                  >
-                                    <Icon name="check" size={13} stroke={2.6} />
-                                    {isSent ? 'Sent ✓' : 'Mark sent'}
-                                  </button>
+                                  {isEngagedOrQualified ? (
+                                    <span className="inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-[#1A5A3B] bg-[#0F3523]/70 px-2.5 text-xs font-semibold text-[#5BD69A]">
+                                      <Icon name="check" size={13} stroke={2.6} />
+                                      {rowLeadStatus === 'qualified' ? 'Qualified ✓' : 'Engaged ✓'}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      aria-label={isSent ? `Unmark ${name} as sent` : `Mark ${name} as sent`}
+                                      title={isSent ? 'Unmark as sent (keeps lead in Personalized)' : 'Mark outreach as sent (lead stays in Personalized and Sent)'}
+                                      onClick={() => toggleSent(id)}
+                                      className={`inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-[10px] border px-2.5 text-xs font-semibold transition ${
+                                        isSent
+                                          ? 'border-[#2E6B75] bg-[#12313A] text-[#9BE6EE] hover:bg-[#183D48]'
+                                          : 'border-[#2E6B75] bg-[#112229] text-[#5ED3DF] hover:bg-[#163039]'
+                                      }`}
+                                    >
+                                      <Icon name="check" size={13} stroke={2.6} />
+                                      {isSent ? 'Sent ✓' : 'Mark sent'}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     aria-label={`Open outreach drafts for ${name}`}
@@ -3700,9 +3755,7 @@ function ProspectDetailPanel({
         : nextStatus === 'enrichment_requested'
           ? 'more_research'
           : nextStatus === 'shortlisted'
-            ? hasDraft
-              ? 'personalized'
-              : 'to_review'
+            ? 'personalized'
             : 'to_review');
 
     if (computedLeadStatus === 'rejected' && currentLeadRating === null && onRequestRatingTransition) {
@@ -5325,7 +5378,22 @@ function ProspectDetailPanel({
             disabled={saving || personalising}
             onClick={() => {
               if (note.trim() && !noteSaved) {
-                void saveDecision(projectId, entry.record.record_id, 'shortlisted', note.trim());
+                void saveDecision(
+                  projectId,
+                  entry.record.record_id,
+                  'shortlisted',
+                  note.trim(),
+                  currentLeadStatus === 'sent'
+                    ? 'contacted'
+                    : currentLeadStatus === 'engaged' || currentLeadStatus === 'qualified'
+                      ? currentLeadStatus
+                      : 'none',
+                  currentLeadStatus === 'sent' ||
+                    currentLeadStatus === 'engaged' ||
+                    currentLeadStatus === 'qualified'
+                    ? currentLeadStatus
+                    : 'personalized',
+                );
                 setNoteSaved(true);
               }
               onPersonalise(leadSettings);
@@ -5911,7 +5979,7 @@ function ResearchConfigModal({
                 </div>
 
                 {brief.targets.map((target) => {
-                  const foundCount = entriesForTarget(research, target).length;
+                  const foundCount = entriesForTarget(research, target, brief.targets).length;
                   const entityTag =
                     target.entity_kind === 'person'
                       ? 'People'

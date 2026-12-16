@@ -6,6 +6,7 @@ import type { KeyContact, ResearchEntry, ReviewStatus } from '@/marcom/schemas/r
 import type { PersonalizationEntry } from '@/marcom/schemas/personalization';
 import type { StructuredBrief, Target } from '@/marcom/schemas/structured-brief';
 import { reviewStatus } from '@/marcom/research/review';
+import { resolveProjectTargetForEntry } from '@/marcom/research/target-matching';
 
 export const prospectName = (entry: ResearchEntry): string =>
   entry.record.identity.name?.trim() || entry.seed.name?.trim() || 'Unnamed prospect';
@@ -298,18 +299,16 @@ export function locationOf(entry: ResearchEntry): string | null {
 
 export function targetFor(brief: StructuredBrief | null | undefined, entry: ResearchEntry): Target | undefined {
   if (!brief) return undefined;
-  return (
-    brief.targets.find((target) => target.id === entry.record.brief_target_id) ??
-    brief.targets.find((target) => target.target_type.toLowerCase() === entry.record.target_type.toLowerCase())
-  );
+  return resolveProjectTargetForEntry(brief.targets, entry);
 }
 
-export function entriesForTarget(entries: ResearchEntry[], target: Target): ResearchEntry[] {
-  return entries.filter(
-    (entry) =>
-      entry.record.brief_target_id === target.id ||
-      entry.record.target_type.toLowerCase() === target.target_type.toLowerCase(),
-  );
+export function entriesForTarget(
+  entries: ResearchEntry[],
+  target: Target,
+  allTargets?: readonly Target[],
+): ResearchEntry[] {
+  const pool = allTargets && allTargets.length > 0 ? allTargets : [target];
+  return entries.filter((entry) => resolveProjectTargetForEntry(pool, entry)?.id === target.id);
 }
 
 /** Which fields each source supported, derived from the evidence list. */

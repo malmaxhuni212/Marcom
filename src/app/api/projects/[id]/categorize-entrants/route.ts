@@ -37,12 +37,15 @@ export const maxDuration = 60;
 type RouteContext = { params: Promise<{ id: string }> };
 
 const CategorizeEntrantsRequestSchema = z.strictObject({
-  mode: z.enum(['separate_and_analyze', 'override_prospects']).default('separate_and_analyze'),
+  mode: z
+    .enum(['separate_and_analyze', 'override_prospects', 'assign_project_target'])
+    .default('separate_and_analyze'),
   useAiRefinement: z.boolean().optional().default(true),
   useAiForAll: z.boolean().optional().default(false),
   overrides: z
     .record(z.string(), z.enum(['authors', 'sponsors', 'publishing_organisations']))
     .optional(),
+  projectTargetOverrides: z.record(z.string(), z.string().trim().min(1)).optional(),
 });
 
 function assignmentForCategory(
@@ -96,7 +99,7 @@ export async function POST(request: Request, { params }: RouteContext): Promise<
     return NextResponse.json({ error: 'Project or campaign brief not found.' }, { status: 404 });
   }
 
-  const { mode, useAiRefinement, useAiForAll, overrides } = parsed.data;
+  const { mode, useAiRefinement, useAiForAll, overrides, projectTargetOverrides } = parsed.data;
   const allResearch = await listDbResearch(access.actor, campaignId);
 
   let updatedBrief = project.structured_brief;
@@ -104,7 +107,30 @@ export async function POST(request: Request, { params }: RouteContext): Promise<
   let classifications: ProspectCategoryClassification[] = [];
   let assignments: ProspectCategoryAssignment[] = [];
 
-  if (mode === 'override_prospects') {
+  if (mode === 'assign_project_target') {
+    const entries = Object.entries(projectTargetOverrides ?? {});
+    if (entries.length === 0) {
+      return NextResponse.json(
+        { error: 'Provide at least one prospect target assignment.' },
+        { status: 400 },
+      );
+    }
+    const targetById = new Map(updatedBrief.targets.map((t) => [t.id, t]));
+    for (const [recordId, targetId] of entries) {
+      const target = targetById.get(targetId);
+      if (!target) {
+        return NextResponse.json(
+          { error: `Target category "${targetId}" does not exist in this project.` },
+          { status: 400 },
+        );
+      }
+      assignments.push({
+        recordId,
+        targetId: target.id,
+        targetType: target.target_type,
+      });
+    }
+  } else if (mode === 'override_prospects') {
     const entries = Object.entries(overrides ?? {});
     if (entries.length === 0) {
       return NextResponse.json(

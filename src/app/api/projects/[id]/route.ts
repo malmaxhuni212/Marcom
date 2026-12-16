@@ -2,9 +2,32 @@ import { NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { isDatabaseConfigured } from '@/db/env';
-import { listResearch as listDbResearch } from '@/db/repositories/research-repository';
+import type { ActorContext } from '@/db/local-actor';
+import {
+  getPersonalizationSettings as getDbPersonalizationSettings,
+  savePersonalizationSettings as saveDbPersonalizationSettings,
+} from '@/db/repositories/personalization-repository';
+import {
+  applyProspectCategoryAssignments,
+  listResearch as listDbResearch,
+  type ProspectCategoryAssignment,
+} from '@/db/repositories/research-repository';
 import { listResearch as listFileResearch } from '@/marcom/memory/research-store';
-import { StructuredBriefSchema } from '@/marcom/schemas/structured-brief';
+import {
+  areTargetsSeparatedIntoAuthorsAndSponsors,
+  AUTHORS_TARGET_ID,
+  buildAuthorsAndSponsorsBrief,
+  classifyAuthorOrSponsor,
+  PUBLISHING_ORGS_TARGET_ID,
+  remapCategoryTemplatesForAuthorsSponsors,
+  SPONSORS_TARGET_ID,
+} from '@/marcom/research/author-sponsor-classifier';
+import { resolveProjectTargetForEntry } from '@/marcom/research/target-matching';
+import {
+  StructuredBriefSchema,
+  type StructuredBrief,
+  type Target,
+} from '@/marcom/schemas/structured-brief';
 import { validateResearchReadyConfiguration } from '@/marcom/validation/campaign-configuration';
 import { summarizeResearch } from '@/marcom/research/review';
 import { authorizeCampaignRequest } from '@/auth/access';
@@ -12,11 +35,14 @@ import {
   CampaignNotFoundError,
   CampaignVersionConflictError,
   archiveCampaign,
+  findLatestHistoricalBriefWhere,
   getCampaign,
   updateCampaignConfiguration,
 } from '@/db/repositories/campaign-repository';
 import { JsonFileMemoryStore } from '@/marcom/memory/store';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
+
+type ProjectMemory = NonNullable<Awaited<ReturnType<typeof getCampaign>>>;
 
 const UpdateConfigurationSchema = z.strictObject({
   structured_brief: StructuredBriefSchema,
@@ -25,6 +51,179 @@ const UpdateConfigurationSchema = z.strictObject({
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+
+const SEPARATED_MAYA_TARGET_IDS = new Set<string>([
+  AUTHORS_TARGET_ID,
+  SPONSORS_TARGET_ID,
+  PUBLISHING_ORGS_TARGET_ID,
+]);
+
+function chooseBestRestoredTarget(targets: readonly Target[], entry: ResearchEntry): Target {
+  const direct = resolveProjectTargetForEntry(targets, entry);
+  if (direct) return direct;
+  if (targets.length === 1) return targets[0]!;
+
+  const entityKind = entry.record.identity.entity_kind;
+  const hay = [
+    entry.record.role,
+    entry.record.organisation,
+    entry.record.summary,
+    entry.record.reason_for_relevance,
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  let best = targets[0]!;
+  let bestScore = -1;
+  for (const target of targets) {
+    let score = 0;
+    if (target.entity_kind === entityKind) score += 3;
+    const words = `${target.target_type} ${target.description}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4);
+    for (const w of words) {
+      if (hay.includes(w)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = target;
+    }
+  }
+  return best;
+}
+
+/**
+ * Ensures each campaign's `structured_brief.targets` and prospect `brief_target_id`/`target_type`
+ * in PostgreSQL stay aligned as the single source of truth across Research, Prospects filters, and Analytics:
+ * 1. If a non-Entrants campaign (e.g. Press) was accidentally overwritten with Authors/Sponsors/Publishing Orgs,
+ *    rolls back to its original configured target(s) from `campaign_config_versions` and reassigns its leads.
+ * 2. If the Maya Possible Entrants campaign has not yet persisted its 3 separated categories into PostgreSQL,
+ *    persists them once so Find More Prospects, Prospects filters, and Analytics show identical categories.
+ */
+async function reconcileProjectCategoriesInDb(
+  actor: ActorContext,
+  campaignId: string,
+  project: ProjectMemory,
+  research: ResearchEntry[],
+): Promise<{ project: ProjectMemory; research: ResearchEntry[] }> {
+  const brief = project.structured_brief;
+  if (!brief) return { project, research };
+
+  const titleText = `${project.name ?? ''} ${brief.project.name ?? ''}`;
+  const isEntrantsCampaign = /\b(?:possible\s+)?entrants?\b/i.test(titleText);
+  const currentlySeparated = areTargetsSeparatedIntoAuthorsAndSponsors(brief);
+
+  // Case A: Non-Entrants project (such as Maya Press) accidentally overwritten with Authors/Sponsors/Publishing Orgs
+  if (!isEntrantsCampaign && currentlySeparated) {
+    const historicalBrief = await findLatestHistoricalBriefWhere(
+      actor,
+      campaignId,
+      (candidate) => !areTargetsSeparatedIntoAuthorsAndSponsors(candidate),
+    );
+
+    const fallbackLabel =
+      project.name
+        ?.replace(/^maya\s+/i, '')
+        .replace(/\b(?:outreach|campaign|project)\b/gi, '')
+        .trim() || 'Presses';
+
+    const restoredTargets: Target[] =
+      historicalBrief && historicalBrief.targets.length > 0
+        ? historicalBrief.targets
+        : [
+            {
+              id: 'target-press',
+              target_type: fallbackLabel,
+              entity_kind: 'organisation',
+              description: brief.project.description || `${fallbackLabel} target contacts`,
+              geography_mode: 'unrestricted',
+              geography: [],
+              qualification_criteria: [],
+              exclusion_criteria: [],
+              priority: 'primary',
+            },
+          ];
+
+    const restoredBrief: StructuredBrief = {
+      ...(historicalBrief ?? brief),
+      project: brief.project,
+      targets: restoredTargets,
+    };
+
+    await updateCampaignConfiguration(actor, campaignId, {
+      structuredBrief: restoredBrief,
+      expectedRevision: project.configuration_revision ?? 1,
+      requestId: randomUUID(),
+    });
+
+    if (research.length > 0) {
+      const assignments: ProspectCategoryAssignment[] = research.map((entry) => {
+        const chosen = chooseBestRestoredTarget(restoredTargets, entry);
+        return {
+          recordId: entry.record.record_id,
+          targetId: chosen.id,
+          targetType: chosen.target_type,
+        };
+      });
+      await applyProspectCategoryAssignments(actor, campaignId, assignments);
+    }
+
+    const refreshedProject = (await getCampaign(actor, campaignId)) ?? project;
+    const refreshedResearch = await listDbResearch(actor, campaignId);
+    return { project: refreshedProject, research: refreshedResearch };
+  }
+
+  // Case B: Maya Possible Entrants — keep brief targets and prospect assignments unified in PostgreSQL
+  if (isEntrantsCampaign) {
+    let changed = false;
+    if (!currentlySeparated) {
+      const separatedBrief = buildAuthorsAndSponsorsBrief(brief);
+      await updateCampaignConfiguration(actor, campaignId, {
+        structuredBrief: separatedBrief,
+        expectedRevision: project.configuration_revision ?? 1,
+        requestId: randomUUID(),
+      });
+      try {
+        const currentSettings = await getDbPersonalizationSettings(actor, campaignId);
+        const remapped = remapCategoryTemplatesForAuthorsSponsors(currentSettings);
+        await saveDbPersonalizationSettings(actor, campaignId, {
+          category_templates: remapped,
+        });
+      } catch {
+        // Non-fatal
+      }
+      changed = true;
+    }
+
+    const unseparatedEntries = research.filter(
+      (entry) => !SEPARATED_MAYA_TARGET_IDS.has((entry.record.brief_target_id || '').trim()),
+    );
+    if (unseparatedEntries.length > 0) {
+      const assignments: ProspectCategoryAssignment[] = unseparatedEntries.map((entry) => {
+        const classified = classifyAuthorOrSponsor(entry, {
+          respectExistingSeparatedTag: currentlySeparated,
+        });
+        return {
+          recordId: entry.record.record_id,
+          targetId: classified.targetId,
+          targetType: classified.targetType,
+        };
+      });
+      await applyProspectCategoryAssignments(actor, campaignId, assignments);
+      changed = true;
+    }
+
+    if (changed) {
+      const refreshedProject = (await getCampaign(actor, campaignId)) ?? project;
+      const refreshedResearch = await listDbResearch(actor, campaignId);
+      return { project: refreshedProject, research: refreshedResearch };
+    }
+  }
+
+  return { project, research };
+}
 
 /** Project detail: project memory (incl. structured brief) + saved research entries. */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -39,6 +238,25 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       project = await getCampaign(access.actor, id);
       if (project) {
         research = await listDbResearch(access.actor, id);
+        if (!access.isGuest) {
+          try {
+            const reconciled = await reconcileProjectCategoriesInDb(
+              access.actor,
+              id,
+              project,
+              research,
+            );
+            project = reconciled.project;
+            research = reconciled.research;
+          } catch (reconcileErr) {
+            console.warn(
+              `Category reconciliation skipped for ${id}:`,
+              reconcileErr instanceof Error ? reconcileErr.message : reconcileErr,
+            );
+            project = (await getCampaign(access.actor, id)) ?? project;
+            research = await listDbResearch(access.actor, id);
+          }
+        }
       }
     } catch (e) {
       if (!access.allowFileFallback) throw e;

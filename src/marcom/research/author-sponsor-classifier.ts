@@ -15,6 +15,7 @@ import { normalizeCategoryKey } from '@/marcom/schemas/personalization';
 import type { ResearchEntry } from '@/marcom/schemas/research-record';
 import type { StructuredBrief, Target } from '@/marcom/schemas/structured-brief';
 import { resolveLeadStatus, type LeadStatus } from './status';
+import { resolveProjectTargetForEntry } from './target-matching';
 
 export type MayaCategoryKey = 'authors' | 'sponsors' | 'publishing_organisations';
 
@@ -223,26 +224,30 @@ export function isMayaOrEntrantsCampaign(
   projectName?: string | null,
   brief?: StructuredBrief | null,
 ): boolean {
+  const titleText = `${projectName ?? ''} ${brief?.project?.name ?? ''}`.toLowerCase();
+
+  // Explicitly match campaigns about Entrants & Sponsors (e.g. "Maya Possible Entrants").
+  // Never match unrelated campaigns (such as Press/PR or future projects) even if their
+  // targets were previously modified.
+  if (/\b(?:possible\s+)?entrants?\b/i.test(titleText)) {
+    return true;
+  }
+
+  // Never treat Press / PR / Media campaigns as an Authors & Sponsors campaign.
+  if (/\b(?:press|media|journalists?|pr)\b/i.test(titleText)) {
+    return false;
+  }
+
   if (areTargetsSeparatedIntoAuthorsAndSponsors(brief)) {
     return true;
   }
 
-  const titleText = `${projectName ?? ''} ${brief?.project?.name ?? ''}`.toLowerCase();
   const targets = brief?.targets ?? [];
   const allTargetText = targets
     .map((t) => `${t.target_type} ${t.description ?? ''}`)
     .join(' ')
     .toLowerCase();
 
-  // Explicitly match campaigns about Entrants & Sponsors (e.g. "Maya Possible Entrants")
-  // without falsely forcing unrelated campaigns (such as Press/PR or future projects)
-  // into Authors / Sponsors / Publishing Organisations.
-  if (/\b(?:possible\s+)?entrants?\b/i.test(titleText)) {
-    return true;
-  }
-
-  // Only treat as an Authors + Sponsors campaign when the brief targets themselves
-  // span both author/entrant targets and sponsor targets (or a target mentions both).
   const hasAuthorTarget = targets.some((t) =>
     AUTHOR_TARGET_PATTERN.test(`${t.target_type} ${t.description ?? ''}`),
   );
@@ -812,16 +817,6 @@ function buildMetricsForEntries(input: {
   };
 }
 
-function normalizeCategoryMatchKey(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim()
-    .replace(/\b([a-z]{4,})es\b/g, '$1')
-    .replace(/\b([a-z]{4,})s\b/g, '$1');
-}
-
 const GENERIC_CATEGORY_LABELS = new Set([
   '',
   'general',
@@ -872,23 +867,7 @@ export function computeCampaignAnalytics(input: {
   const unmappedEntries: ResearchEntry[] = [];
 
   for (const entry of research) {
-    const entryTargetId = (entry.record.brief_target_id || '').trim();
-    const entryTargetType = (entry.record.target_type || '').trim();
-    const entryNormKey = normalizeCategoryMatchKey(entryTargetType);
-
-    let matchedTarget = configuredTargets.find(
-      (target) =>
-        target.id === entryTargetId ||
-        target.target_type.trim().toLowerCase() === entryTargetType.toLowerCase() ||
-        (entryNormKey.length >= 3 &&
-          normalizeCategoryMatchKey(target.target_type) === entryNormKey),
-    );
-
-    // If a project has only 1 configured category (e.g. a Press-only project),
-    // keep all leads inside that single category unless the project defines multiple categories.
-    if (!matchedTarget && configuredTargets.length === 1) {
-      matchedTarget = configuredTargets[0];
-    }
+    const matchedTarget = resolveProjectTargetForEntry(configuredTargets, entry);
 
     if (matchedTarget) {
       entriesByCategoryId.get(matchedTarget.id)?.push(entry);
