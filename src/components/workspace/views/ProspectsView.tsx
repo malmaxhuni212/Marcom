@@ -721,6 +721,10 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [sentIds, setSentIds] = useState<Record<string, boolean>>({});
   const [personalisingIds, setPersonalisingIds] = useState<string[]>([]);
+  const [personaliseProgress, setPersonaliseProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [drawerState, setDrawerState] = useState<{ recordId: string; channel?: DraftChannel } | null>(null);
@@ -1791,116 +1795,179 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       }
     }
     setPersonalisingIds(recordIds);
+    setPersonaliseProgress(recordIds.length > 1 ? { completed: 0, total: recordIds.length } : null);
     setActionError(null);
     setActionNotice(null);
     try {
       const singleId = recordIds[0]!;
-      const singleEntry = researchByRecordId.get(singleId);
-      const resolvedSingleLeadSettings =
-        customLeadSettings ??
-        settings?.lead_settings?.[singleId] ??
-        draftByRecordId.get(singleId)?.lead_settings ??
-        (singleEntry ? defaultLeadPersonalizationSettings(singleEntry.record) : undefined);
-
-      const batchLeadSettingsByRecordId: Record<string, LeadPersonalizationSettings> = {
-        ...(settings?.lead_settings ?? {}),
-      };
-      for (const id of recordIds) {
+      const resolveSettingsForId = (id: string): LeadPersonalizationSettings | undefined => {
         const entry = researchByRecordId.get(id);
-        const existingCfg =
+        return (
           (id === singleId ? customLeadSettings : undefined) ??
-          batchLeadSettingsByRecordId[id] ??
+          settings?.lead_settings?.[id] ??
           draftByRecordId.get(id)?.lead_settings ??
-          (entry ? defaultLeadPersonalizationSettings(entry.record) : undefined);
-        if (existingCfg) {
-          batchLeadSettingsByRecordId[id] = existingCfg;
-        }
-      }
+          (entry ? defaultLeadPersonalizationSettings(entry.record) : undefined)
+        );
+      };
 
-      const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          recordIds.length === 1
-            ? {
-                recordId: singleId,
-                force: true,
-                ...(resolvedSingleLeadSettings ? { leadSettings: resolvedSingleLeadSettings } : {}),
+      const returnedItems: PersonalizationEntry[] = [];
+      const failedErrors: string[] = [];
+      let anyNotionSynced = false;
+
+      const personaliseOne = async (id: string): Promise<void> => {
+        const leadCfg = resolveSettingsForId(id);
+        const payload = JSON.stringify({
+          recordId: id,
+          force: true,
+          ...(leadCfg ? { leadSettings: leadCfg } : {}),
+        });
+
+        let lastError: Error | null = null;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: payload,
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) {
+              const isGatewayTimeout =
+                response.status === 502 || response.status === 503 || response.status === 504;
+              if (isGatewayTimeout && attempt === 0) {
+                continue;
               }
-            : {
-                recordIds,
-                force: true,
-                leadSettingsByRecordId: batchLeadSettingsByRecordId,
-              },
-        ),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || data.detail || (response.status === 504 ? 'Personalisation timed out on the server. Please try again.' : 'Personalisation could not be completed.'));
-      if (data.settings) {
-        setSettings(data.settings as PersonalizationSettings);
-      }
-      if (data.notionSync?.campaignPageUrl) {
-        setNotionUrl(data.notionSync.campaignPageUrl);
-      }
-      if (data.notionSync?.prospectPageIds && typeof data.notionSync.prospectPageIds === 'object') {
-        setNotionProspectPageIds((prev) => ({
-          ...prev,
-          ...data.notionSync.prospectPageIds,
-        }));
+              throw new Error(
+                data.error ||
+                  data.detail ||
+                  (response.status === 504
+                    ? 'Personalisation timed out on the server. Please try again.'
+                    : 'Personalisation could not be completed.'),
+              );
+            }
+
+            if (data.settings) {
+              setSettings(data.settings as PersonalizationSettings);
+            }
+            if (data.notionSync?.campaignPageUrl) {
+              setNotionUrl(data.notionSync.campaignPageUrl);
+            }
+            if (data.notionSync?.synced) {
+              anyNotionSynced = true;
+            }
+            if (
+              data.notionSync?.prospectPageIds &&
+              typeof data.notionSync.prospectPageIds === 'object'
+            ) {
+              setNotionProspectPageIds((prev) => ({
+                ...prev,
+                ...data.notionSync.prospectPageIds,
+              }));
+            }
+
+            const items: PersonalizationEntry[] = Array.isArray(data.items)
+              ? data.items
+              : data.entry
+                ? [data.entry]
+                : [];
+
+            const entry = researchByRecordId.get(id);
+            const existingStatus = entry ? effectiveLeadStatus(entry) : 'to_review';
+            const nextStatus: LeadStatus =
+              existingStatus === 'sent' ||
+              existingStatus === 'engaged' ||
+              existingStatus === 'qualified' ||
+              existingStatus === 'rejected'
+                ? existingStatus
+                : 'personalized';
+            const nextRel =
+              nextStatus === 'sent'
+                ? 'contacted'
+                : nextStatus === 'engaged' || nextStatus === 'qualified'
+                  ? nextStatus
+                  : 'none';
+            updateResearchReview(id, 'shortlisted', entry?.review?.note ?? null, nextRel, nextStatus);
+
+            for (const item of items) {
+              updateDraft(item);
+              returnedItems.push(item);
+            }
+            return;
+          } catch (err) {
+            lastError = err as Error;
+            if (attempt === 0 && /network|fetch|timed out/i.test(lastError.message)) {
+              continue;
+            }
+            break;
+          }
+        }
+        if (lastError) {
+          failedErrors.push(lastError.message);
+        }
+      };
+
+      // Run up to 2 single-lead serverless calls in parallel so each lead gets its own full
+      // serverless timeout budget on Netlify while finishing multi-lead selections quickly.
+      const CONCURRENCY = 2;
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < recordIds.length) {
+          const idx = cursor;
+          cursor += 1;
+          const id = recordIds[idx]!;
+          try {
+            await personaliseOne(id);
+          } finally {
+            setPersonalisingIds((prev) => prev.filter((item) => item !== id));
+            if (recordIds.length > 1) {
+              setPersonaliseProgress((prev) =>
+                prev ? { completed: Math.min(prev.total, prev.completed + 1), total: prev.total } : null,
+              );
+            }
+          }
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CONCURRENCY, recordIds.length) }, () => runWorker()),
+      );
+
+      if (returnedItems.length === 0 && failedErrors.length > 0) {
+        throw new Error(failedErrors[0]!);
       }
 
-      const returnedItems: PersonalizationEntry[] = Array.isArray(data.items)
-        ? data.items
-        : data.entry
-          ? [data.entry]
-          : [];
-      for (const id of recordIds) {
-        const entry = researchByRecordId.get(id);
-        const existingStatus = entry ? effectiveLeadStatus(entry) : 'to_review';
-        const nextStatus: LeadStatus =
-          existingStatus === 'sent' ||
-          existingStatus === 'engaged' ||
-          existingStatus === 'qualified' ||
-          existingStatus === 'rejected'
-            ? existingStatus
-            : 'personalized';
-        const nextRel =
-          nextStatus === 'sent'
-            ? 'contacted'
-            : nextStatus === 'engaged' || nextStatus === 'qualified'
-              ? nextStatus
-              : 'none';
-        updateResearchReview(id, 'shortlisted', entry?.review?.note ?? null, nextRel, nextStatus);
-      }
-      for (const item of returnedItems) {
-        updateDraft(item);
-      }
-
-      const remainingQueue = configureQueueIds.filter((qId) => !recordIds.includes(qId));
+      const succeededIds = new Set(returnedItems.map((item) => item.record_id));
+      const remainingQueue = configureQueueIds.filter((qId) => !succeededIds.has(qId));
       setConfigureQueueIds(remainingQueue);
       void reload();
 
-      const syncedNote = data.notionSync?.synced ? ' Synced to Notion.' : '';
+      if (failedErrors.length > 0) {
+        setActionError(
+          `${failedErrors.length} of ${recordIds.length} lead${recordIds.length === 1 ? '' : 's'} could not be personalized (${failedErrors[0]}).`,
+        );
+      }
+
+      const syncedNote = anyNotionSynced ? ' Synced to Notion.' : '';
       if (remainingQueue.length > 0) {
         const nextLeadId = remainingQueue[0]!;
         setSelectedId(nextLeadId);
         setConfigureFocusTick((t) => t + 1);
         setActionNotice(
-          `Personalized ${plural(returnedItems.length || recordIds.length, 'lead')}.${syncedNote} Now configuring personalization settings for the next lead (${remainingQueue.length} remaining).`,
+          `Personalized ${plural(returnedItems.length || succeededIds.size, 'lead')}.${syncedNote} Now configuring personalization settings for the next lead (${remainingQueue.length} remaining).`,
         );
-      } else {
+      } else if (returnedItems.length > 0) {
         setCheckedIds({});
         setGapFilter(null);
         setTab('personalized');
         const firstReady = returnedItems.find((item) => item.copy) ?? returnedItems[0];
         if (openDrawerAfter && firstReady) {
           setSelectedId(firstReady.record_id);
-          if (data.notionSync?.synced) {
-            setActionNotice('Personalized outreach generated across all 5 channels and synced to Notion.');
+          if (anyNotionSynced) {
+            setActionNotice('Personalized outreach generated and synced to Notion.');
           }
-        } else if (returnedItems.length > 0) {
+        } else {
           setActionNotice(
-            `Personalized ${plural(returnedItems.length, 'lead')} across all 5 channels and moved ${returnedItems.length === 1 ? 'it' : 'them'} to Personalized.${syncedNote}`,
+            `Personalized ${plural(returnedItems.length, 'lead')} and moved ${returnedItems.length === 1 ? 'it' : 'them'} to Personalized.${syncedNote}`,
           );
           if (firstReady) {
             setSelectedId(firstReady.record_id);
@@ -1911,6 +1978,7 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
       setActionError((err as Error).message);
     } finally {
       setPersonalisingIds([]);
+      setPersonaliseProgress(null);
     }
   };
 
@@ -2664,7 +2732,11 @@ function ProspectsBody({ initialTab }: { initialTab?: TabId }) {
                           className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#5BD69A] px-4 text-[13px] font-semibold text-[#0E1014] transition hover:opacity-95 disabled:opacity-50"
                         >
                           {personalising ? <Spinner size={14} /> : <Icon name="sparkle" size={15} />}
-                          {personalising ? 'Personalizing…' : `Personalize ${unpersonalizedSelectedIds.length}`}
+                          {personalising
+                            ? personaliseProgress
+                              ? `Personalizing ${personaliseProgress.completed}/${personaliseProgress.total}…`
+                              : 'Personalizing…'
+                            : `Personalize ${unpersonalizedSelectedIds.length}`}
                         </button>
                       );
                     })()}

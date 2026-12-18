@@ -137,20 +137,47 @@ function OutreachBody() {
     setPersonalising(true);
     setError(null);
     try {
-      const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          recordIds.length === 1
-            ? { recordId: recordIds[0], force: true }
-            : { recordIds },
-        ),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(data.error || 'Personalisation failed.');
+      let cursor = 0;
+      const errorsList: string[] = [];
+      let succeededCount = 0;
+      const runOne = async (id: string) => {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const response = await authenticatedFetch(`/api/projects/${projectId}/personalization`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ recordId: id, force: true }),
+          });
+          if (response.ok) {
+            succeededCount += 1;
+            return;
+          }
+          if ((response.status === 502 || response.status === 503 || response.status === 504) && attempt === 0) {
+            continue;
+          }
+          const data = await response.json().catch(() => ({}));
+          errorsList.push(data.error || 'Personalisation failed.');
+          return;
+        }
+      };
+      const worker = async () => {
+        while (cursor < recordIds.length) {
+          const idx = cursor;
+          cursor += 1;
+          await runOne(recordIds[idx]!);
+        }
+      };
+      await Promise.all(
+        Array.from({ length: Math.min(2, recordIds.length) }, () => worker()),
+      );
+      if (succeededCount === 0 && errorsList.length > 0) {
+        throw new Error(errorsList[0]!);
+      }
       await reload();
       setJustPersonalised(true);
       if (openRecordId) setActiveDraftId(openRecordId);
+      if (errorsList.length > 0) {
+        setError(`${errorsList.length} lead(s) could not be personalized: ${errorsList[0]}`);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {

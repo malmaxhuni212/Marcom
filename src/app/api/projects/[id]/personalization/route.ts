@@ -782,6 +782,8 @@ export async function GET(req: Request, { params }: RouteCtx) {
 }
 
 export async function POST(req: Request, { params }: RouteCtx) {
+  const requestStartedAt = Date.now();
+  const SERVER_DEADLINE_MS = 20_500;
   const { id: projectId } = await params;
   const access = await authorizeCampaignRequest(req, projectId, { permission: 'personalization:write' });
   if (!access.ok) return access.response;
@@ -1032,6 +1034,14 @@ export async function POST(req: Request, { params }: RouteCtx) {
       const { strategistProvider, writerProvider } = getProvidersForTier(leadWriterTier);
 
       // Guard against serverless execution exceeding edge/gateway timeouts (e.g. Netlify 26s limit)
+      const remainingBudgetMs = SERVER_DEADLINE_MS - (Date.now() - requestStartedAt);
+      if (remainingBudgetMs < 2_500) {
+        throw new Error(
+          'Personalization request approaching serverless gateway deadline; using adaptive fallback.',
+        );
+      }
+
+      const perLeadTimeoutMs = Math.min(17_500, remainingBudgetMs);
       const agentPromise = runPersonalizationAgent({
         projectId,
         brief: project.structured_brief,
@@ -1051,8 +1061,11 @@ export async function POST(req: Request, { params }: RouteCtx) {
 
       const timeoutPromise = new Promise<never>((_, reject) => {
         const timer = setTimeout(
-          () => reject(new Error('Personalization generation exceeded time window; falling back gracefully.')),
-          20_000,
+          () =>
+            reject(
+              new Error('Personalization generation exceeded time window; falling back gracefully.'),
+            ),
+          perLeadTimeoutMs,
         );
         agentPromise.finally(() => clearTimeout(timer));
       });
@@ -1163,14 +1176,24 @@ export async function POST(req: Request, { params }: RouteCtx) {
   for (const d of allUpdated) draftsByRecordId[d.record_id] = d;
   for (const d of results) draftsByRecordId[d.record_id] = d;
 
-  const notionSync = await syncConnectedProjectRecordsToNotion({
-    projectId,
-    brief: project.structured_brief,
-    targetEntries: refreshedResearch.filter((r) => personalizedIdSet.has(r.record.record_id)),
-    draftsByRecordId,
-    allProspects: refreshedResearch,
-    req,
-  });
+  let notionSync: Awaited<ReturnType<typeof syncConnectedProjectRecordsToNotion>> | undefined;
+  const remainingForNotionMs = 22_000 - (Date.now() - requestStartedAt);
+  if (remainingForNotionMs >= 1_500) {
+    const syncTask = syncConnectedProjectRecordsToNotion({
+      projectId,
+      brief: project.structured_brief,
+      targetEntries: refreshedResearch.filter((r) => personalizedIdSet.has(r.record.record_id)),
+      draftsByRecordId,
+      allProspects: refreshedResearch,
+      req,
+    });
+    notionSync = await Promise.race([
+      syncTask.catch(() => undefined),
+      new Promise<undefined>((resolve) =>
+        setTimeout(() => resolve(undefined), Math.min(2_500, remainingForNotionMs)),
+      ),
+    ]);
+  }
 
   return NextResponse.json({
     success: true,
